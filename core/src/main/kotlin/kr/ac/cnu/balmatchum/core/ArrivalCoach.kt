@@ -90,6 +90,9 @@ class ArrivalCoach(
 ) {
     private val speed = MovingSpeedEstimator(config)
     private val debouncer = StateDebouncer<ArrivalState>(config.stateHoldMillis)
+
+    /** 최근 (시각, 진행 거리). "지금 페이스" 계산용. [CoachConfig.currentPaceWindowMillis]가 켜져 있을 때만 쌓는다. */
+    private val alongHistory = ArrayDeque<Pair<Long, Double>>()
     private val offRoute = OffRouteDetector(config)
     private val gate = LocationGate(config)
     private val smoother = PositionSmoother(config.smoothingAccelNoise)
@@ -216,7 +219,7 @@ class ArrivalCoach(
         lastTimeMillis = t
         val remaining = (route.totalDistance - along).coerceAtLeast(0.0)
         val remainingTimeSec = (deadlineMillis - t) / 1000.0
-        val judgement = judge(remaining, remainingTimeSec, speeds, config)
+        val judgement = judge(remaining, remainingTimeSec, speeds, config, currentPace(t, along))
         val stateChanged = debouncer.update(t, judgement.state)
         val used = position ?: route.pointAt(along)
         val checkpointRemaining = nextCheckpointM()?.let { (it - along).coerceAtLeast(0.0) }
@@ -268,6 +271,19 @@ class ArrivalCoach(
         if (t - since < config.backtrackHoldMillis) return last
         backtrackSince = null
         return along
+    }
+
+    /**
+     * 최근 [CoachConfig.currentPaceWindowMillis] 동안 실제로 나아간 속도(m/s). 멈춘 시간도 포함한다.
+     * 꺼져 있거나 출발한 지 그 시간이 아직 안 됐으면 null.
+     */
+    private fun currentPace(t: Long, along: Double): Double? {
+        val window = config.currentPaceWindowMillis ?: return null
+        alongHistory.addLast(t to along)
+        while (alongHistory.size > 1 && t - alongHistory[1].first >= window) alongHistory.removeFirst()
+        val (t0, a0) = alongHistory.first()
+        if (t - t0 < window) return null
+        return ((along - a0) / ((t - t0) / 1000.0)).coerceAtLeast(0.0)
     }
 
     /** GPS 시각과 워치 시계가 조금 어긋나도 시간이 뒤로 가지 않게 한다. */

@@ -88,10 +88,14 @@ class GuidanceService : Service() {
 
         val startedAt = System.currentTimeMillis()
         val route = request.destination.tmap.route
-        val config = if (request.phoneTracking) {
-            CoachConfig(arrivalRadiusM = IndoorDemo.settings.arrivalRadiusM)
-        } else {
-            CoachConfig()
+        // 실내 시연은 "지금 페이스(멈춤 포함)로 늦으면 서두르라"도 본다. 실외는 신호 대기 때문에 끈다.
+        val config = when {
+            request.phoneTracking -> CoachConfig(
+                arrivalRadiusM = IndoorDemo.settings.arrivalRadiusM,
+                currentPaceWindowMillis = IndoorDemo.CURRENT_PACE_WINDOW_MILLIS,
+            )
+            request.indoor != null -> CoachConfig(currentPaceWindowMillis = IndoorDemo.CURRENT_PACE_WINDOW_MILLIS)
+            else -> CoachConfig()
         }
         coach = ArrivalCoach(route, request.deadlineMillis, request.speeds, config, indoor = request.indoor)
         turnGuide = TurnGuide(request.destination.tmap.turns, route.totalDistance)

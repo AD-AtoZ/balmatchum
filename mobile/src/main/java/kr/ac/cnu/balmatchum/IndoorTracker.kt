@@ -126,7 +126,10 @@ class IndoorTracker(
     @Volatile
     private var lastSearchFailed = false
 
-    /** 걷는 중 지도로 바로잡기를 할지. 끄면 처음 찾은 위치에서 카메라 이동량만 쓴다. */
+    /**
+     * 걷는 중 지도로 바로잡기를 할지. 끄면 출발점에서 **카메라 이동량만** 쓴다(포인트클라우드 비교도, 복도 안으로
+     * 당기기도 하지 않는다). 사람이 낼 수 없는 속도로 튀는 것만 막는다.
+     */
     @Volatile
     var refineEnabled = true
 
@@ -388,7 +391,7 @@ class IndoorTracker(
 
             // 걸을 수 있는 곳 밖으로 나가면 안으로 당겨 온다(대부분 칸 하나만 보는 가벼운 계산).
             val placed = transform
-            if (step == LocateStep.LOCATED && placed != null && matcher != null) {
+            if (step == LocateStep.LOCATED && placed != null && matcher != null && refineEnabled) {
                 val kept = matcher.constrain(placed, camX, camZ)
                 if (kept !== placed) {
                     transform = kept

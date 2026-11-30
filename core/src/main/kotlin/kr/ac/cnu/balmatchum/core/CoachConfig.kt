@@ -13,6 +13,13 @@ data class CoachConfig(
     val relaxedMarginRatio: Double = 0.2,
     /** 같은 상태가 이 시간(ms) 이상 이어져야 상태를 바꾼다(오락가락 방지). */
     val stateHoldMillis: Long = 5_000,
+    /**
+     * "지금 페이스" 확인에 쓰는 최근 시간(ms). null이면 끈다(기본, 실외).
+     * 켜면 보통 걸음 기준으로 "여유 있음"이어도, 최근 이 시간 동안 실제로 나아간 속도(**멈춘 시간 포함**)로 가면
+     * 늦는 경우 "서두르면 맞춤"으로 올린다. 실내 시연에서 늑장 부리거나 멈춰 있으면 일찍 알려 주려는 것이다.
+     * 실외는 신호 대기 때문에 끈다.
+     */
+    val currentPaceWindowMillis: Long? = null,
     /** 이동 속도 평균을 낼 때 보는 최근 "움직인 시간"(ms). 멈춘 시간은 세지 않는다. */
     val speedWindowMillis: Long = 30_000,
     /** 이 속도(m/s) 미만은 멈춘 것으로 보고 이동 속도에서 뺀다. 신호 대기 오경보 방지. */

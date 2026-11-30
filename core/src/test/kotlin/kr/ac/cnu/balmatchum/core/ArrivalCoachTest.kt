@@ -81,4 +81,24 @@ class ArrivalCoachTest {
         assertEquals(1.4, waiting.last().movingSpeedMps, 1e-9)
         assertFalse(waiting.last().offRoute)
     }
+
+    @Test
+    fun standingStillWarnsEarlyOnlyWhenPaceCheckIsOn() {
+        // 300m, 목표 400초. 100m를 걸은 뒤(약 71초) 그 자리에 서 있는다.
+        // 보통 걸음 기준으로는 남은 200m에 154초 + 여유 30초면 되니, 서 있어도 한참 "여유 있음"이다.
+        // 지금 페이스(최근 8초, 멈춤 포함)를 보면 서 있는 순간 늦는다고 보고 곧 "서두르면 맞춤"이 된다.
+        fun run(config: CoachConfig): List<CoachUpdate> {
+            val coach = ArrivalCoach(route, deadlineMillis = 400_000, config = config)
+            val moving = walk(0, 72, 0.0, 1.4).map(coach::update)
+            val standing = (72 until 140).map { s -> coach.update(LocationSample(s * 1_000L, at(0.0, 1.4 * 71), speedMps = 0.0)) }
+            return moving + standing
+        }
+        val off = run(CoachConfig())
+        assertTrue(off.all { it.state == ArrivalState.RELAXED })
+
+        val on = run(CoachConfig(currentPaceWindowMillis = 8_000))
+        assertTrue(on.take(72).all { it.state == ArrivalState.RELAXED }) // 걷는 동안은 여유
+        val hurryAt = on.indexOfFirst { it.state == ArrivalState.HURRY }
+        assertTrue("서두르면 맞춤 확정: ${hurryAt}초", hurryAt in 72..90) // 서고 나서 페이스가 떨어지고 5초 유지 뒤
+    }
 }

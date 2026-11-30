@@ -58,4 +58,15 @@ class ArrivalJudgeTest {
         val fast = PersonalSpeeds(walkMps = 2.0, briskMps = 2.4, runMps = 3.5)
         assertEquals(ArrivalState.RELAXED, judge(120.0, 90.0, fast).state)
     }
+
+    @Test
+    fun currentPaceTurnsRelaxedIntoHurry() {
+        // 120m, 200초: 보통 걸음이면 여유. 하지만 지금 0.5m/s로 가면 240초라 늦는다.
+        assertEquals(ArrivalState.RELAXED, judge(120.0, 200.0, me).state)
+        assertEquals(ArrivalState.HURRY, judge(120.0, 200.0, me, currentPaceMps = 0.5).state)
+        assertEquals(ArrivalState.HURRY, judge(120.0, 200.0, me, currentPaceMps = 0.0).state) // 멈춰 있음
+        assertEquals(ArrivalState.RELAXED, judge(120.0, 200.0, me, currentPaceMps = 0.7).state) // 171초면 맞음
+        // 이미 서둘러야 하는 상태는 그대로(지금 페이스는 "여유"를 "서둘러"로 올리기만 한다)
+        assertEquals(ArrivalState.RUN, judge(120.0, 60.0, me, currentPaceMps = 0.0).state)
+    }
 }

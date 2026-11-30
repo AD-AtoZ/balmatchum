@@ -225,7 +225,7 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
         )
         Text(poseText(state, goalF), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
-            matchText(state) ?: " ",
+            matchText(state, refineOn) ?: " ",
             style = MaterialTheme.typography.bodySmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -282,7 +282,7 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("지도 보정")
+            Text(if (refineOn) "지도 보정" else "카메라만")
             Switch(
                 checked = refineOn,
                 enabled = wallMap != null,
@@ -347,7 +347,7 @@ private fun poseText(s: TrackerUpdate, goalF: Double): String {
     )
 }
 
-private fun matchText(s: TrackerUpdate): String? {
+private fun matchText(s: TrackerUpdate, refineOn: Boolean): String? {
     val m = s.lastMatch
     val pts = s.seenPoints
     val yellow = pts?.let { a -> (0 until a.size / 3).count { a[3 * it + 2] < 0.25f } }
@@ -357,7 +357,12 @@ private fun matchText(s: TrackerUpdate): String? {
     if (s.step == LocateStep.UNSURE && m != null) parts += String.format(Locale.US, "다른 후보 %.0f%%", m.runnerUpScore * 100)
     if (s.step == LocateStep.LOCATED) {
         val ago = if (s.lastMatchAt > 0) (System.currentTimeMillis() - s.lastMatchAt) / 1000 else null
-        parts += if (ago == null) "바로잡기 전" else if (ago > 5) "${ago}초째 못 맞춤" else "${ago}초 전 바로잡음"
+        parts += when {
+            !refineOn -> "카메라 이동량만 (지도 보정 끔)"
+            ago == null -> "바로잡기 전"
+            ago > 5 -> "${ago}초째 못 맞춤"
+            else -> "${ago}초 전 바로잡음"
+        }
         if (s.snaps > 0) parts += "당겨 옴 ${s.snaps}번"
         if (s.jumps > 0) parts += "튐 막음 ${s.jumps}번"
     }

@@ -236,6 +236,9 @@ object IndoorDemo {
     /** 장애물 구간이 끝나는 지점의 경로상 거리(m). */
     const val CHECKPOINT_M = 21.0
 
+    /** 실내 시연에서 "지금 페이스"를 재는 최근 시간(ms). 짧을수록 늑장·멈춤을 빨리 알아채지만 흔들림에 민감하다. */
+    const val CURRENT_PACE_WINDOW_MILLIS = 8_000L
+
     /** 목표 시각을 정할 때 "여유 있음" 기준에 더 얹는 시간(초). 작을수록 장애물 구간에서 진동이 빨리 온다. */
     const val TARGET_CUSHION_SEC = 3.0
 

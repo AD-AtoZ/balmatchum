@@ -23,7 +23,7 @@ data class Judgement(
  *
  * | 상태 | 조건 |
  * |---|---|
- * | 여유 있음 | 보통 걸음으로 가도 여유가 남는다 (최대 30초, 도착 직전엔 남은 걸음 시간의 20%) |
+ * | 여유 있음 | 보통 걸음으로 가도 여유가 남는다 (최대 30초, 도착 직전엔 남은 걸음 시간의 20%). [currentPaceMps]를 주면 지금 페이스로도 늦지 않아야 한다 |
  * | 서두르면 맞춤 | 빠른 걸음이면 남은 시간 안에 도착 |
  * | 뛰어야 맞춤 | 뛰어야 남은 시간 안에 도착 |
  * | 뛰어도 어려움 | 뛰어도 늦음 |
@@ -33,6 +33,8 @@ fun judge(
     remainingTimeSec: Double,
     speeds: PersonalSpeeds = PersonalSpeeds.DEFAULT,
     config: CoachConfig = CoachConfig(),
+    /** 최근 실제로 나아간 속도(m/s, 멈춘 시간 포함). null이면 보지 않는다. [CoachConfig.currentPaceWindowMillis] 참고. */
+    currentPaceMps: Double? = null,
 ): Judgement {
     val atWalk = remainingM / speeds.walkMps
     val atBrisk = remainingM / speeds.briskMps
@@ -42,6 +44,11 @@ fun judge(
         atBrisk <= remainingTimeSec -> ArrivalState.HURRY
         atRun <= remainingTimeSec -> ArrivalState.RUN
         else -> ArrivalState.TOO_LATE
+    }.let { base ->
+        // 보통 걸음이면 여유 있어도, 지금 페이스(멈춤 포함)로는 늦으면 서두르라고 알린다.
+        val lateAtCurrentPace = currentPaceMps != null && remainingM > 0 &&
+            (currentPaceMps <= 0.0 || remainingM / currentPaceMps > remainingTimeSec)
+        if (base == ArrivalState.RELAXED && lateAtCurrentPace) ArrivalState.HURRY else base
     }
     return Judgement(
         state = state,
