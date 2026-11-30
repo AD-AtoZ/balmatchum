@@ -314,18 +314,47 @@ class MapMatcher(private val map: WallMap, private val config: MatchConfig = Mat
     }
 
     /**
-     * 카메라 위치가 걸을 수 있는 곳 밖으로 나가면, 가장 가까운 걸을 수 있는 칸으로 옮긴 변환을 낸다(방향은 그대로).
-     * 이미 안이면 [current] 그대로. [MatchConfig.snapM] 안에 없으면 [MatchConfig.farSnapM]까지 넓혀 찾고,
-     * 그래도 없으면(지도 밖 아주 멀리) 그대로 둔다.
+     * 카메라 위치가 걸을 수 있는 곳 밖으로 나가면, 걸을 수 있는 칸으로 옮긴 변환을 낸다(방향은 그대로). 이미 안이면 [current] 그대로.
+     *
+     * 걷는 방향([headingF], [headingL], 지도 기준 단위 벡터)을 주면 **옆으로(걷는 방향에 수직으로)** 먼저 찾는다.
+     * 가장 가까운 칸으로만 당기면, 복도 한쪽에 튀어나온 물건(스캔 때 있던 책상 등) 앞에서는 가장 가까운 칸이 "바로 뒤"라서
+     * 매 화면 앞으로 간 만큼 뒤로 끌려가 위치가 그 자리에 멈춘다(11-30 현장). 옆으로 비켜 주면 앞으로는 계속 나아간다.
+     * 옆에서 [MatchConfig.snapM] 안에 못 찾으면 가장 가까운 칸, 그래도 없으면 [MatchConfig.farSnapM]까지 넓혀 찾는다.
      */
-    fun constrain(current: MapTransform, camX: Double, camZ: Double): MapTransform {
+    fun constrain(
+        current: MapTransform,
+        camX: Double,
+        camZ: Double,
+        headingF: Double? = null,
+        headingL: Double? = null,
+    ): MapTransform {
         val f = current.forward(camX, camZ)
         val l = current.lateral(camX, camZ)
         if (map.isWalkable(f, l)) return current
-        val (nf, nl) = map.nearestWalkable(f, l, config.snapM)
+        val sideways = if (headingF != null && headingL != null) sidewaysWalkable(f, l, headingF, headingL) else null
+        val (nf, nl) = sideways
+            ?: map.nearestWalkable(f, l, config.snapM)
             ?: map.nearestWalkable(f, l, config.farSnapM)
             ?: return current
         return MapTransform(current.thetaRad, current.tf + (nf - f), current.tl + (nl - l))
+    }
+
+    /** ([f], [l])에서 걷는 방향에 수직인 양쪽으로 [MatchConfig.snapM]까지 훑어 가장 가까운 걸을 수 있는 자리. */
+    private fun sidewaysWalkable(f: Double, l: Double, headingF: Double, headingL: Double): Pair<Double, Double>? {
+        val len = hypot(headingF, headingL)
+        if (len < 1e-6) return null
+        val pf = -headingL / len
+        val pl = headingF / len
+        var d = SIDEWAYS_STEP_M
+        while (d <= config.snapM + 1e-9) {
+            for (sign in intArrayOf(1, -1)) {
+                val cf = f + sign * d * pf
+                val cl = l + sign * d * pl
+                if (map.isWalkable(cf, cl)) return cf to cl
+            }
+            d += SIDEWAYS_STEP_M
+        }
+        return null
     }
 
     /**
@@ -440,6 +469,7 @@ class MapMatcher(private val map: WallMap, private val config: MatchConfig = Mat
         const val SIGHT_POINTS = 80
         const val SIGHT_STEP_M = 0.1
         const val SIGHT_END_MARGIN_M = 0.3
+        const val SIDEWAYS_STEP_M = 0.05
     }
 }
 

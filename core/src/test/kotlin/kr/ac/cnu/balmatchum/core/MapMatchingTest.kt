@@ -243,6 +243,30 @@ class MapMatchingTest {
     }
 
     @Test
+    fun walkingAlongTheLeftPastABlockedSpotKeepsMovingForward() {
+        // 출발선 12~14m 왼쪽에는 스캔 때 있던 물건 때문에 걸을 수 있는 곳이 중심선 왼쪽 0.3m까지뿐이다.
+        // 왼쪽(-0.6m)으로 붙어 10m → 17m를 곧게 걸을 때, 가장 가까운 칸으로만 당기면 물건 앞에서 멈추고,
+        // 걷는 방향에 수직으로 비켜 주면 옆으로 밀리면서 앞으로는 계속 나아가야 한다.
+        assertTrue(!map.isWalkable(13.0, -0.6))
+        val m = MapMatcher(map)
+        fun walk(sideways: Boolean): Pair<Double, Double> {
+            var est = MapTransform.placing(0.0, 0.0, 10.0, -0.6, 0.0)
+            var x = 0.0
+            while (x <= 7.0 + 1e-9) {
+                est = if (sideways) m.constrain(est, x, 0.0, 1.0, 0.0) else m.constrain(est, x, 0.0)
+                x += 0.03 // 화면 한 장 사이 3cm
+            }
+            return est.forward(7.0, 0.0) to est.lateral(7.0, 0.0)
+        }
+        val (oldF, _) = walk(sideways = false)
+        val (newF, newL) = walk(sideways = true)
+        println("왼쪽으로 붙어 7m 걷기: 가장 가까운 칸으로 당김 → 앞으로 %.2fm에서 멈춤 / 옆으로 비킴 → %.2fm, 옆 %.2fm".format(oldF, newF, newL))
+        assertTrue("예전 방식은 물건 앞에서 멈춘다: $oldF", oldF < 12.5)
+        assertEquals(17.0, newF, 0.2)
+        assertTrue(map.isWalkable(newF, newL))
+    }
+
+    @Test
     fun fixedStartTrackingStaysOnTheRoute() {
         // 출발선에서 시작해 걷는다. 카메라 추적은 거리를 6% 길게 재고 옆으로 조금씩 휜다(흔한 오차를 과장).
         // 지도 맞추기로 1초마다 바로잡고 걸을 수 있는 곳 안으로 묶으면, 바로잡지 않을 때보다 오차가 작아야 한다.

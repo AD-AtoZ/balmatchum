@@ -392,7 +392,10 @@ class IndoorTracker(
             // 걸을 수 있는 곳 밖으로 나가면 안으로 당겨 온다(대부분 칸 하나만 보는 가벼운 계산).
             val placed = transform
             if (step == LocateStep.LOCATED && placed != null && matcher != null && refineEnabled) {
-                val kept = matcher.constrain(placed, camX, camZ)
+                // 걷는 방향(휴대폰이 보는 방향)에 수직으로 비켜 준다. 앞에 튀어나온 물건 앞에서 뒤로 끌려가 멈추지 않게.
+                val heading = placed.toPose(camX, camZ, viewX, viewZ, now).headingDeg
+                val h = Math.toRadians(heading)
+                val kept = matcher.constrain(placed, camX, camZ, kotlin.math.cos(h), kotlin.math.sin(h))
                 if (kept !== placed) {
                     transform = kept
                     snaps++
