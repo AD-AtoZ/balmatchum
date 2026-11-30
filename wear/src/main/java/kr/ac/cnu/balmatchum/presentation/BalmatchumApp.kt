@@ -77,7 +77,7 @@ fun BalmatchumApp(
         if (setup == null) {
             IndoorDemo.destination(name = IndoorDemo.CAMERA_NAME)
         } else {
-            IndoorDemo.destination(lengthM = setup.lengthM, name = IndoorDemo.cameraName(setup))
+            IndoorDemo.destination(lengthM = setup.lengthM, name = IndoorDemo.cameraName(setup), turns = setup.turns)
         }
     }
     val destinations = listOfNotNull(phoneDestination) + demoDestinations + indoorDestination + cameraDestination

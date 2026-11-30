@@ -53,6 +53,56 @@ class WalkPath(val points: List<Pair<Double, Double>>) {
         return if (bestNear != null && bestNear.offset <= best!!.offset + HINT_SLACK_M) bestNear else best!!
     }
 
+    /**
+     * 길에서 방향이 꺾이는 곳(꺾기 전후 4m씩의 방향 차이가 40도 이상, 꺾은 뒤는 끝까지 1m만 있어도 됨). 가까운 것은 하나로 합친다.
+     * 실내 시연에서 워치가 꺾기 전에 진동·화살표로 알려 주게 하려는 것이다.
+     */
+    fun turns(): List<IndoorTurn> {
+        if (length < TURN_WINDOW_M + TURN_MIN_AFTER_M) return emptyList()
+        val found = ArrayList<Pair<Double, Double>>() // (along, 방향 변화 도, 오른쪽 +)
+        var a = TURN_WINDOW_M
+        // 도착점이 꺾은 직후일 수 있어서(복도 끝 왼쪽 경사로) 꺾은 뒤 구간은 TURN_MIN_AFTER_M 만 있어도 본다.
+        while (a <= length - TURN_MIN_AFTER_M) {
+            val change = headingChangeDeg(a)
+            if (abs(change) >= TURN_MIN_DEG) found += a to change
+            a += TURN_STEP_M
+        }
+        // 이어진 구간마다 하나로: 자리는 꺾기 시작하는 곳(구간의 첫 자리, 알림이 늦지 않게), 종류는 가장 크게 꺾인 값으로.
+        val out = ArrayList<IndoorTurn>()
+        var group = ArrayList<Pair<Double, Double>>()
+        fun flush() {
+            if (group.isEmpty()) return
+            // 천천히 꺾는 길은 한 자리의 변화가 작게 나오므로, 구간 전체에서 꺾인 양(구간 앞 방향 → 구간 뒤 방향)으로 종류를 정한다.
+            val start = group.first().first
+            val end = group.last().first
+            var total = heading(end, minOf(length, end + TURN_WINDOW_M)) - heading(start - TURN_WINDOW_M, start)
+            while (total > 180) total -= 360
+            while (total < -180) total += 360
+            out += IndoorTurn(start, IndoorTurn.typeFor(total))
+            group = ArrayList()
+        }
+        for (t in found) {
+            if (group.isNotEmpty() && t.first - group.last().first > TURN_MERGE_M) flush()
+            group += t
+        }
+        flush()
+        return out
+    }
+
+    /** [a0]에서 [a1]으로 가는 방향(도). 0 = 앞쪽, 오른쪽 +. */
+    private fun heading(a0: Double, a1: Double): Double {
+        val (f0, l0) = pointAt(a0)
+        val (f1, l1) = pointAt(a1)
+        return Math.toDegrees(kotlin.math.atan2(l1 - l0, f1 - f0))
+    }
+
+    private fun headingChangeDeg(along: Double): Double {
+        var d = heading(along, minOf(length, along + TURN_WINDOW_M)) - heading(along - TURN_WINDOW_M, along)
+        while (d > 180) d -= 360
+        while (d < -180) d += 360
+        return d
+    }
+
     /** 길 따라 [along]만큼 간 자리. */
     fun pointAt(along: Double): Pair<Double, Double> {
         val a = along.coerceIn(0.0, length)
@@ -82,6 +132,11 @@ class WalkPath(val points: List<Pair<Double, Double>>) {
         private const val HINT_AHEAD_M = 15.0
         private const val HINT_SLACK_M = 1.5
         private const val HINT_WEIGHT = 0.2
+        private const val TURN_WINDOW_M = 4.0
+        private const val TURN_MIN_AFTER_M = 1.0
+        private const val TURN_MIN_DEG = 40.0
+        private const val TURN_STEP_M = 0.25
+        private const val TURN_MERGE_M = 1.0
 
         /** 벽에서 이보다 가까운 칸은 지나가는 값을 더 쳐서, 길이 복도 가운데 쪽으로 나게 한다. */
         private const val NEAR_WALL_M = 0.5

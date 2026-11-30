@@ -93,12 +93,15 @@ class GuidanceService : Service() {
             request.phoneTracking -> CoachConfig(
                 arrivalRadiusM = IndoorDemo.settings.arrivalRadiusM,
                 currentPaceWindowMillis = IndoorDemo.CURRENT_PACE_WINDOW_MILLIS,
+                // 실내 꺾는 곳은 가까이서(5m 전) 알린다. 밖의 30m는 복도에서 너무 이르다.
+                turnNearM = IndoorDemo.TURN_NEAR_M,
+                turnPassedM = IndoorDemo.TURN_PASSED_M,
             )
             request.indoor != null -> CoachConfig(currentPaceWindowMillis = IndoorDemo.CURRENT_PACE_WINDOW_MILLIS)
             else -> CoachConfig()
         }
         coach = ArrivalCoach(route, request.deadlineMillis, request.speeds, config, indoor = request.indoor)
-        turnGuide = TurnGuide(request.destination.tmap.turns, route.totalDistance)
+        turnGuide = TurnGuide(request.destination.tmap.turns, route.totalDistance, config)
         turnAlerts = TurnAlertTracker()
         logger = CsvLogger(this, request.destination.name, startedAt)
         val haptics = Haptics(this)

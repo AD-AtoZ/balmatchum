@@ -153,7 +153,7 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
     val lengthM = path?.length ?: if (wallMap == null) goal.first - pathStart.first else 0.0
     val setup = if (lengthM >= IndoorSetup.MIN_LENGTH_M) {
         val target = (customTargetSec ?: IndoorDemo.targetSec(lengthM)).coerceIn(IndoorSetup.MIN_TARGET_SEC, IndoorSetup.MAX_TARGET_SEC)
-        IndoorSetup(lengthM, target)
+        IndoorSetup(lengthM, target, path?.turns().orEmpty())
     } else {
         null
     }
@@ -359,8 +359,8 @@ private fun setupText(setup: IndoorSetup?, auto: Boolean, sentTo: Int?, searchin
         else -> "워치 ${sentTo}대에 보냄"
     }
     return String.format(
-        Locale.US, "도착점까지 길 따라 %.1fm · 목표 %d초%s · %s",
-        setup.lengthM, setup.targetSec, if (auto) "(자동)" else "", sent,
+        Locale.US, "도착점까지 길 따라 %.1fm%s · 목표 %d초%s · %s",
+        setup.lengthM, if (setup.turns.isEmpty()) "" else " (꺾는 곳 ${setup.turns.size})", setup.targetSec, if (auto) "(자동)" else "", sent,
     )
 }
 

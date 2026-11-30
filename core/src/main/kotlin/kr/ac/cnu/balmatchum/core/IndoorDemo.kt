@@ -132,14 +132,23 @@ data class IndoorPose(
  * @param lengthM 출발점에서 도착점까지 거리(m). 휴대폰 미니맵에서 고른 도착점까지.
  * @param targetSec 출발을 누른 뒤 목표 시각까지 시간(초).
  */
-data class IndoorSetup(val lengthM: Double, val targetSec: Int) {
+data class IndoorSetup(
+    val lengthM: Double,
+    val targetSec: Int,
+    /** 길에서 꺾는 곳. 워치가 그 앞에서 진동·화살표로 알린다. */
+    val turns: List<IndoorTurn> = emptyList(),
+) {
     init {
         require(lengthM >= MIN_LENGTH_M && lengthM.isFinite()) { "도착점은 출발점에서 ${MIN_LENGTH_M}m 넘게 떨어져야 한다" }
         require(targetSec in MIN_TARGET_SEC..MAX_TARGET_SEC) { "목표 시간은 $MIN_TARGET_SEC~${MAX_TARGET_SEC}초" }
     }
 
-    /** 워치로 보낼 글자. 쉼표로 구분한 두 값. */
-    fun encode(): String = String.format(Locale.US, "%.2f,%d", lengthM, targetSec)
+    /** 워치로 보낼 글자. "거리,목표초" 또는 꺾는 곳이 있으면 "거리,목표초,거리:종류;거리:종류". */
+    fun encode(): String {
+        val head = String.format(Locale.US, "%.2f,%d", lengthM, targetSec)
+        if (turns.isEmpty()) return head
+        return head + "," + turns.joinToString(";") { String.format(Locale.US, "%.2f:%d", it.alongM, it.turnType) }
+    }
 
     companion object {
         /** 휴대폰 → 워치 메시지 경로. */
@@ -156,10 +165,36 @@ data class IndoorSetup(val lengthM: Double, val targetSec: Int) {
         /** [encode]의 반대. 모양이나 범위가 맞지 않으면 null. */
         fun decode(text: String): IndoorSetup? {
             val parts = text.trim().split(",")
-            if (parts.size != 2) return null
+            if (parts.size != 2 && parts.size != 3) return null
             val length = parts[0].toDoubleOrNull() ?: return null
             val target = parts[1].toIntOrNull() ?: return null
-            return runCatching { IndoorSetup(length, target) }.getOrNull()
+            val turns = if (parts.size == 3 && parts[2].isNotBlank()) {
+                parts[2].split(";").map { t ->
+                    val (a, k) = t.split(":").takeIf { it.size == 2 } ?: return null
+                    IndoorTurn(a.toDoubleOrNull() ?: return null, k.toIntOrNull() ?: return null)
+                }
+            } else {
+                emptyList()
+            }
+            return runCatching { IndoorSetup(length, target, turns.filter { it.alongM > 0 && it.alongM < length }) }.getOrNull()
+        }
+    }
+}
+
+/**
+ * 실내 시연 길에서 꺾는 곳 하나. [alongM]은 출발점에서 길 따라 거리, [turnType]은 TMAP turnType 값
+ * (12 좌회전, 13 우회전, 17 10시 방향 좌회전, 18 2시 방향 우회전, 14 유턴). 워치는 TMAP 경로의 안내 지점과 똑같이 다룬다.
+ */
+data class IndoorTurn(val alongM: Double, val turnType: Int) {
+    companion object {
+        /** 방향 변화(도, 오른쪽 +)를 TMAP turnType으로. */
+        fun typeFor(changeDeg: Double): Int {
+            val a = kotlin.math.abs(changeDeg)
+            return when {
+                a >= 150 -> 14
+                a >= 67.5 -> if (changeDeg < 0) 12 else 13
+                else -> if (changeDeg < 0) 17 else 18
+            }
         }
     }
 }
@@ -224,6 +259,12 @@ object IndoorDemo {
     /** 휴대폰에서 도착점·목표 시간을 정해 보냈을 때 워치 목록에 보일 이름. */
     fun cameraName(setup: IndoorSetup): String = "실내 시연 · 카메라 · 목표 ${setup.targetSec}초 (누르면 바로 출발)"
 
+    /** 실내 시연에서 꺾는 곳을 알리는 거리(m). 밖(30m)보다 훨씬 가깝게: 빠른 걸음으로 약 3초 전. */
+    const val TURN_NEAR_M = 5.0
+
+    /** 꺾는 곳을 이만큼 지나면 다음 안내로 넘어간다(m). */
+    const val TURN_PASSED_M = 3.0
+
     /** 휴대폰이 보내는 위치의 정확도로 넣을 값(m). 카메라 추적은 GPS보다 훨씬 정확하다. */
     const val CAMERA_ACCURACY_M = 1.0
 
@@ -259,17 +300,20 @@ object IndoorDemo {
     }
 
     /** 실내 시연용 목적지. 위치는 쓰지 않으므로 좌표는 경로 길이만 맞춘 가짜 직선이다. */
-    fun destination(lengthM: Double = ROUTE_LENGTH_M, name: String = NAME): Destination =
-        Destination(name = name, tmapJson = straightRouteJson(lengthM), source = Destination.Source.DEMO)
+    fun destination(lengthM: Double = ROUTE_LENGTH_M, name: String = NAME, turns: List<IndoorTurn> = emptyList()): Destination =
+        Destination(name = name, tmapJson = straightRouteJson(lengthM, turns), source = Destination.Source.DEMO)
 
     /** 출발선에서 앞으로 [forwardM], 오른쪽으로 [lateralM] 간 곳을 가짜 직선 경로와 같은 좌표계의 위치로 바꾼다. */
     fun pointAt(forwardM: Double, lateralM: Double): GeoPoint = fromLocal(START, Local(x = lateralM, y = forwardM))
 
     /** 북쪽으로 [lengthM]만큼 곧게 뻗은 경로를 TMAP 보행자 경로 응답 모양으로 만든다. */
-    fun straightRouteJson(lengthM: Double): String {
+    fun straightRouteJson(lengthM: Double, turns: List<IndoorTurn> = emptyList()): String {
         require(lengthM > 0) { "경로 길이는 0보다 커야 한다" }
         val start = START
         val end = fromLocal(start, Local(x = 0.0, y = lengthM))
+        // 꺾는 곳이 있으면 직선을 그 자리에서 나누고 사이에 안내 지점(Point, turnType)을 넣는다.
+        // TmapRoute.parse 는 Point 앞까지 이은 선 길이를 그 지점의 경로상 거리로 쓴다.
+        val cuts = turns.filter { it.alongM > 0 && it.alongM < lengthM }.sortedBy { it.alongM }
         return buildJsonObject {
             put("type", "FeatureCollection")
             putJsonArray("features") {
@@ -285,16 +329,35 @@ object IndoorDemo {
                         put("totalTime", lengthM / WALK.speedMps)
                     }
                 }
-                addJsonObject {
-                    put("type", "Feature")
-                    putJsonObject("geometry") {
-                        put("type", "LineString")
-                        putJsonArray("coordinates") {
-                            addJsonArray { add(start.lon); add(start.lat) }
-                            addJsonArray { add(end.lon); add(end.lat) }
+                var from = 0.0
+                for (stop in cuts.map { it.alongM } + lengthM) {
+                    val a = fromLocal(start, Local(x = 0.0, y = from))
+                    val b = if (stop >= lengthM) end else fromLocal(start, Local(x = 0.0, y = stop))
+                    addJsonObject {
+                        put("type", "Feature")
+                        putJsonObject("geometry") {
+                            put("type", "LineString")
+                            putJsonArray("coordinates") {
+                                addJsonArray { add(a.lon); add(a.lat) }
+                                addJsonArray { add(b.lon); add(b.lat) }
+                            }
+                        }
+                        putJsonObject("properties") {}
+                    }
+                    cuts.firstOrNull { it.alongM == stop }?.let { turn ->
+                        addJsonObject {
+                            put("type", "Feature")
+                            putJsonObject("geometry") {
+                                put("type", "Point")
+                                putJsonArray("coordinates") { add(b.lon); add(b.lat) }
+                            }
+                            putJsonObject("properties") {
+                                put("turnType", turn.turnType)
+                                put("description", "실내 시연 꺾는 곳")
+                            }
                         }
                     }
-                    putJsonObject("properties") {}
+                    from = stop
                 }
             }
         }.toString()
