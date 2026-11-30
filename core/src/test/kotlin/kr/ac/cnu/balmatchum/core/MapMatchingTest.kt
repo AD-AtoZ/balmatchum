@@ -233,6 +233,10 @@ class MapMatchingTest {
         val fixed = m.constrain(outside, 1.0, 2.0)
         assertTrue(map.isWalkable(fixed.forward(1.0, 2.0), fixed.lateral(1.0, 2.0)))
         assertEquals(outside.thetaRad, fixed.thetaRad, 1e-12)
+        // 멀리(10m) 튀어 나가도 가까운 복도 안으로 당겨 온다
+        val far = MapTransform.placing(1.0, 2.0, 20.0, 12.0, 0.0)
+        val back = m.constrain(far, 1.0, 2.0)
+        assertTrue(map.isWalkable(back.forward(1.0, 2.0), back.lateral(1.0, 2.0)))
         // 이미 안이면 그대로
         val inside = MapTransform.placing(1.0, 2.0, 20.0, 0.0, 0.0)
         assertEquals(inside, m.constrain(inside, 1.0, 2.0))

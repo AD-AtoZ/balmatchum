@@ -47,7 +47,8 @@ import kotlin.math.sin
  * - 옅은 빨간 점: 카메라가 봤지만 벽과 맞지 않은 점(사람·잡음, 또는 위치가 틀어졌을 때 늘어난다)
  * - 하늘색 선: 지나온 길, 파란 점과 부채꼴: 지금 위치와 휴대폰이 보는 방향
  *
- * 오른쪽 위 글자를 누르면 "내 주변 확대"와 "경로 전체"를 오간다. [onPick]이 있으면(시작점 고르기) 지도를 누른 자리를 알려 준다.
+ * 오른쪽 위 글자를 누르면 "내 주변 확대"와 "경로 전체"를 오간다. [onPick]이 있으면(출발점·도착점 고르기) 지도를 누른 자리를 알려 준다.
+ * 카메라 추적이 잠깐 끊기면([pose]가 null) 마지막 위치([lastPose])를 회색으로 그리고 그 자리를 가운데에 둔다.
  *
  * @param seenPoints 점마다 (forward, lateral, 가장 가까운 벽까지 거리 m) 3개씩
  */
@@ -60,14 +61,22 @@ fun IndoorMiniMap(
     trail: FloatArray? = null,
     startF: Double = 0.0,
     startL: Double = 0.0,
+    /** 출발점에서 도착점까지 거리(m). 도착선(빨강)을 출발점 + 이 거리에 그린다. */
+    routeLengthM: Double = IndoorDemo.ROUTE_LENGTH_M,
+    /** 지금 위치를 모를 때(카메라 추적이 잠깐 끊김) 회색으로 보여 줄 마지막 위치. */
+    lastPose: IndoorPose? = null,
+    /** 고르는 중일 때 위에 띄울 안내. */
+    pickLabel: String? = null,
     onPick: ((forward: Double, lateral: Double) -> Unit)? = null,
 ) {
     val image = remember(map) { wallImage(map) }
     var closeUp by remember { mutableStateOf(true) }
-    // 시작점을 고를 때는 경로 전체를 보여 준다.
-    val zoomed = closeUp && pose != null && onPick == null
+    // 고를 때는 경로 전체를 보여 준다. 추적이 잠깐 끊기면 마지막 위치를 가운데에 둔다(빈 화면이 되지 않게).
+    val focus = pose ?: lastPose
+    val zoomed = closeUp && focus != null && onPick == null
     val currentPick by rememberUpdatedState(onPick)
-    val view = View(zoomed, pose, startF)
+    val length = routeLengthM.coerceAtLeast(1.0)
+    val view = View(zoomed, focus, startF, length)
     val currentView by rememberUpdatedState(view)
 
     val matched = seenPoints?.let { pts -> (0 until pts.size / 3).count { pts[3 * it + 2] < MATCH_M } } ?: 0
@@ -110,7 +119,7 @@ fun IndoorMiniMap(
                 )
 
                 // 경로와 출발점·도착점
-                val endF = startF + IndoorDemo.ROUTE_LENGTH_M
+                val endF = startF + length
                 drawLine(Color(0xFF9AA4B2), toScreen(startF, 0.0), toScreen(endF, 0.0), strokeWidth = 3f)
                 drawLine(Color(0xFF2E9E5B), toScreen(startF, -1.3), toScreen(startF, 1.3), strokeWidth = 5f)
                 drawLine(Color(0xFFD64545), toScreen(endF, -1.3), toScreen(endF, 1.3), strokeWidth = 5f)
@@ -142,13 +151,18 @@ fun IndoorMiniMap(
                     }
                 }
 
-                // 지금 위치와 보는 방향
-                if (pose != null) drawMe(toScreen(pose.forwardM, pose.lateralM), pose.headingDeg)
+                // 지금 위치와 보는 방향. 모르면 마지막 위치를 회색으로.
+                if (pose != null) {
+                    drawMe(toScreen(pose.forwardM, pose.lateralM), pose.headingDeg)
+                } else if (lastPose != null) {
+                    drawMe(toScreen(lastPose.forwardM, lastPose.lateralM), lastPose.headingDeg, Color(0xFF8A8F98))
+                }
             }
         }
         Text(
             when {
-                onPick != null -> "출발점으로 쓸 곳을 누르세요"
+                onPick != null -> pickLabel ?: "누르세요"
+                pose == null && lastPose != null -> "추적 끊김 · 회색 = 마지막 위치"
                 total > 0 -> "노랑 $matched / 점 $total"
                 else -> "카메라 점 없음"
             },
@@ -156,7 +170,7 @@ fun IndoorMiniMap(
             color = Color(0xFF333333),
             modifier = Modifier.align(Alignment.TopStart).background(Color(0xCCFFFFFF)).padding(horizontal = 4.dp, vertical = 2.dp),
         )
-        if (onPick == null && pose != null) {
+        if (onPick == null && focus != null) {
             Text(
                 if (closeUp) "전체" else "확대",
                 fontSize = 11.sp,
@@ -172,14 +186,14 @@ fun IndoorMiniMap(
 }
 
 /** 미니맵이 보여 주는 범위: 가운데 자리(forward, lateral)와 화면 세로에 들어오는 거리(m). */
-private class View(zoomed: Boolean, pose: IndoorPose?, startF: Double) {
-    val spanM: Double = if (zoomed) CLOSE_SPAN_M else IndoorDemo.ROUTE_LENGTH_M + 8.0
-    val centerF: Double = if (zoomed && pose != null) pose.forwardM else startF + IndoorDemo.ROUTE_LENGTH_M / 2
+private class View(zoomed: Boolean, pose: IndoorPose?, startF: Double, lengthM: Double) {
+    val spanM: Double = if (zoomed) CLOSE_SPAN_M else maxOf(lengthM, CLOSE_SPAN_M) + 8.0
+    val centerF: Double = if (zoomed && pose != null) pose.forwardM else startF + lengthM / 2
     val centerL: Double = if (zoomed && pose != null) pose.lateralM else 0.0
 }
 
 /** 파란 점과, 보는 방향으로 벌어진 부채꼴. 방향 0도가 화면 위쪽(복도 앞쪽), 오른쪽으로 돌면 양수. */
-private fun DrawScope.drawMe(at: Offset, headingDeg: Double) {
+private fun DrawScope.drawMe(at: Offset, headingDeg: Double, color: Color = Color(0xFF2F6FED)) {
     val a = Math.toRadians(headingDeg)
     val spread = Math.toRadians(30.0)
     val length = 34f
@@ -190,10 +204,10 @@ private fun DrawScope.drawMe(at: Offset, headingDeg: Double) {
         lineTo(tip(a + spread).x, tip(a + spread).y)
         close()
     }
-    drawPath(cone, Color(0x552F6FED))
+    drawPath(cone, color.copy(alpha = 0.33f))
     drawCircle(Color.White, radius = 9f, center = at)
-    drawCircle(Color(0xFF2F6FED), radius = 7f, center = at)
-    drawCircle(Color(0xFF2F6FED), radius = 9f, center = at, style = Stroke(width = 1.5f))
+    drawCircle(color, radius = 7f, center = at)
+    drawCircle(color, radius = 9f, center = at, style = Stroke(width = 1.5f))
 }
 
 /** 벽 지도를 그림으로 만든다. 가로 = lateral(왼쪽 → 오른쪽), 세로 = forward(위가 앞쪽). */

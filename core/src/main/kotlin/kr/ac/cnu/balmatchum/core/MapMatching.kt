@@ -177,6 +177,11 @@ data class MatchConfig(
     val forwardGain: Double = 0.05,
     /** 위치가 걸을 수 있는 곳 밖으로 나가면 이 거리(m) 안의 가장 가까운 칸으로 당겨 온다. */
     val snapM: Double = 3.0,
+    /**
+     * [snapM] 안에 없으면 이 거리(m)까지 넓혀 찾는다. 뛰다가 카메라 추적이 끊겼다 이어지며 위치가 멀리 튀었을 때,
+     * 스캔 밖 허공에 머물지 않게 하려는 것이다.
+     */
+    val farSnapM: Double = 30.0,
 )
 
 /** 지도 맞추기 결과. */
@@ -310,13 +315,16 @@ class MapMatcher(private val map: WallMap, private val config: MatchConfig = Mat
 
     /**
      * 카메라 위치가 걸을 수 있는 곳 밖으로 나가면, 가장 가까운 걸을 수 있는 칸으로 옮긴 변환을 낸다(방향은 그대로).
-     * 이미 안이면 [current] 그대로. [MatchConfig.snapM] 안에 걸을 수 있는 칸이 없으면(지도 밖 멀리) 그대로 둔다.
+     * 이미 안이면 [current] 그대로. [MatchConfig.snapM] 안에 없으면 [MatchConfig.farSnapM]까지 넓혀 찾고,
+     * 그래도 없으면(지도 밖 아주 멀리) 그대로 둔다.
      */
     fun constrain(current: MapTransform, camX: Double, camZ: Double): MapTransform {
         val f = current.forward(camX, camZ)
         val l = current.lateral(camX, camZ)
         if (map.isWalkable(f, l)) return current
-        val (nf, nl) = map.nearestWalkable(f, l, config.snapM) ?: return current
+        val (nf, nl) = map.nearestWalkable(f, l, config.snapM)
+            ?: map.nearestWalkable(f, l, config.farSnapM)
+            ?: return current
         return MapTransform(current.thetaRad, current.tf + (nf - f), current.tl + (nl - l))
     }
 

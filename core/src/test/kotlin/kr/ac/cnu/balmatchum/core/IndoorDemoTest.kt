@@ -268,4 +268,16 @@ class IndoorDemoTest {
         assertNull(update.checkpointRemainingM)
         assertFalse(update.checkpointConfirmable)
     }
+
+    @Test
+    fun indoorSetupRoundTripsAndRejectsBadValues() {
+        val setup = IndoorSetup(lengthM = 32.5, targetSec = 40)
+        assertEquals(setup, IndoorSetup.decode(setup.encode()))
+        assertEquals(null, IndoorSetup.decode("2.0,40"))     // 도착점이 너무 가깝다
+        assertEquals(null, IndoorSetup.decode("30,3"))       // 목표 시간이 너무 짧다
+        assertEquals(null, IndoorSetup.decode("30"))
+        assertEquals(null, IndoorSetup.decode("NaN,40"))
+        // 기본 목표 시간은 기존 55m 계산과 같다
+        assertEquals(IndoorDemo.targetSec(), IndoorSetup.auto(IndoorDemo.ROUTE_LENGTH_M).targetSec)
+    }
 }

@@ -127,6 +127,44 @@ data class IndoorPose(
 }
 
 /**
+ * 휴대폰 실내 시연 화면에서 정한 시연 설정. 휴대폰이 워치로 보내고, 워치는 "실내 시연 · 카메라"를 누를 때 이 값으로 출발한다.
+ *
+ * @param lengthM 출발점에서 도착점까지 거리(m). 휴대폰 미니맵에서 고른 도착점까지.
+ * @param targetSec 출발을 누른 뒤 목표 시각까지 시간(초).
+ */
+data class IndoorSetup(val lengthM: Double, val targetSec: Int) {
+    init {
+        require(lengthM >= MIN_LENGTH_M && lengthM.isFinite()) { "도착점은 출발점에서 ${MIN_LENGTH_M}m 넘게 떨어져야 한다" }
+        require(targetSec in MIN_TARGET_SEC..MAX_TARGET_SEC) { "목표 시간은 $MIN_TARGET_SEC~${MAX_TARGET_SEC}초" }
+    }
+
+    /** 워치로 보낼 글자. 쉼표로 구분한 두 값. */
+    fun encode(): String = String.format(Locale.US, "%.2f,%d", lengthM, targetSec)
+
+    companion object {
+        /** 휴대폰 → 워치 메시지 경로. */
+        const val PATH = "/balmatchum/indoor-setup"
+
+        /** 도착점 판정 반경(2m)보다는 길어야 출발하자마자 도착하지 않는다. */
+        const val MIN_LENGTH_M = 3.0
+        const val MIN_TARGET_SEC = 5
+        const val MAX_TARGET_SEC = 600
+
+        /** 이 거리의 기본 목표 시간([IndoorDemo.targetSec])으로 만든다. */
+        fun auto(lengthM: Double): IndoorSetup = IndoorSetup(lengthM, IndoorDemo.targetSec(lengthM).coerceIn(MIN_TARGET_SEC, MAX_TARGET_SEC))
+
+        /** [encode]의 반대. 모양이나 범위가 맞지 않으면 null. */
+        fun decode(text: String): IndoorSetup? {
+            val parts = text.trim().split(",")
+            if (parts.size != 2) return null
+            val length = parts[0].toDoubleOrNull() ?: return null
+            val target = parts[1].toIntOrNull() ?: return null
+            return runCatching { IndoorSetup(length, target) }.getOrNull()
+        }
+    }
+}
+
+/**
  * 출발선에서 잡은 기준. 카메라 추적 좌표(수평면의 x, z)를 "출발선에서 앞으로·오른쪽으로 몇 m"로 바꾼다.
  *
  * 카메라 추적 좌표는 위쪽이 y이고 x·z가 수평면이다. 출발선에서 복도를 바라본 방향을 앞으로 삼는다.
@@ -182,6 +220,9 @@ object IndoorDemo {
 
     /** 휴대폰 카메라로 위치를 받는 실내 시연의 이름. */
     const val CAMERA_NAME = "실내 시연 · 카메라 (누르면 바로 출발)"
+
+    /** 휴대폰에서 도착점·목표 시간을 정해 보냈을 때 워치 목록에 보일 이름. */
+    fun cameraName(setup: IndoorSetup): String = "실내 시연 · 카메라 · 목표 ${setup.targetSec}초 (누르면 바로 출발)"
 
     /** 휴대폰이 보내는 위치의 정확도로 넣을 값(m). 카메라 추적은 GPS보다 훨씬 정확하다. */
     const val CAMERA_ACCURACY_M = 1.0

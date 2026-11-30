@@ -76,6 +76,8 @@ data class TrackerUpdate(
     val trail: FloatArray? = null,
     /** 걸을 수 있는 곳 밖으로 나가 안으로 당겨 온 횟수(출발 후). */
     val snaps: Int = 0,
+    /** 카메라 추적 위치가 사람이 움직일 수 없을 만큼 튀어서 직전 자리로 붙잡아 둔 횟수(출발 후). */
+    val jumps: Int = 0,
 )
 
 /**
@@ -150,6 +152,14 @@ class IndoorTracker(
 
     @Volatile
     private var trailResetRequested = false
+
+    @Volatile
+    private var jumps = 0
+
+    /** 직전 추적 화면의 카메라 위치. 튐을 알아내는 데 쓴다. 그리기 스레드에서만 만진다. */
+    private var lastCamX = 0.0
+    private var lastCamZ = 0.0
+    private var lastCamAt = 0L
 
     @Volatile
     private var matching = false
@@ -283,6 +293,7 @@ class IndoorTracker(
         trailResetRequested = true
         trailSnapshot = null
         snaps = 0
+        jumps = 0
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -349,12 +360,32 @@ class IndoorTracker(
                 transform = MapTransform.placing(camX, camZ, request.first, request.second, -atan2(viewZ, viewX))
                 startF = request.first
                 startL = request.second
+                lastCamAt = 0L
                 pendingResult = null
                 lastSearchFailed = false
                 clearTrail()
                 lastRefineAt = now // 출발 직후 1초는 카메라 이동량만 쓴다
                 step = LocateStep.LOCATED
             }
+            // 뛰거나 휴대폰이 크게 흔들리면 카메라 추적이 잠깐 끊겼다가 엉뚱한 곳에서 이어질 수 있다.
+            // 사람이 낼 수 없는 속도로 위치가 튀면, 지도 위 위치는 직전 자리에 붙잡아 두고 그 뒤 움직임만 이어 붙인다.
+            val before = transform
+            if (step == LocateStep.LOCATED && before != null && lastCamAt > 0) {
+                val dt = (now - lastCamAt).coerceAtLeast(1L) / 1000.0
+                val moved = hypot(camX - lastCamX, camZ - lastCamZ)
+                if (moved > maxOf(JUMP_MIN_M, MAX_SPEED_MPS * dt)) {
+                    val df = before.forward(lastCamX, lastCamZ) - before.forward(camX, camZ)
+                    val dl = before.lateral(lastCamX, lastCamZ) - before.lateral(camX, camZ)
+                    transformVersion++ // 튀기 전에 시작한 지도 맞추기 결과는 버린다
+                    transform = MapTransform(before.thetaRad, before.tf + df, before.tl + dl)
+                    points.clear() // 튀기 전 점은 좌표가 어긋나 있다
+                    jumps++
+                }
+            }
+            lastCamX = camX
+            lastCamZ = camZ
+            lastCamAt = now
+
             // 걸을 수 있는 곳 밖으로 나가면 안으로 당겨 온다(대부분 칸 하나만 보는 가벼운 계산).
             val placed = transform
             if (step == LocateStep.LOCATED && placed != null && matcher != null) {
@@ -395,6 +426,7 @@ class IndoorTracker(
         startL = startL,
         trail = trailSnapshot,
         snaps = snaps,
+        jumps = jumps,
     )
 
     /** 지나온 자리를 0.5초마다, 20cm 넘게 움직였을 때만 남긴다. */
@@ -534,6 +566,12 @@ class IndoorTracker(
     private companion object {
         const val MAX_SHOWN_POINTS = 300
         const val TRAIL_INTERVAL_MILLIS = 500L
+
+        /** 화면 사이 카메라 이동이 이 속도(m/s)를 넘으면 추적이 튄 것으로 본다. 전력 질주도 7m/s 안쪽이다. */
+        const val MAX_SPEED_MPS = 7.0
+
+        /** 아무리 짧은 간격이라도 이만큼(m)은 움직일 수 있다고 본다. 화면이 몇 장 밀렸을 때 잘못 잡지 않게. */
+        const val JUMP_MIN_M = 1.0
         const val TRAIL_MIN_STEP_M = 0.2
         const val MAX_TRAIL = 300
 

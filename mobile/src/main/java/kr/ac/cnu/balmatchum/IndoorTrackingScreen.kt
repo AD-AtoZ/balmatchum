@@ -32,6 +32,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kr.ac.cnu.balmatchum.core.WallMap
+import kr.ac.cnu.balmatchum.core.IndoorSetup
+import kr.ac.cnu.balmatchum.core.IndoorPose
+import kr.ac.cnu.balmatchum.core.IndoorDemo
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.PaddingValues
 import java.util.Locale
 
 /** 지금 켜져 있는 카메라 추적. 앱이 뒤로 가거나 돌아올 때 MainActivity가 멈추고 다시 켠다. */
@@ -48,8 +54,13 @@ object IndoorTracking {
  * 2. 그때부터 카메라 이동량으로 위치를 따라가며 1초마다 스캔 지도와 비교해 바로잡고, 워치로 위치를 보낸다
  * 3. 워치에서 "실내 시연 · 카메라"를 눌러 출발한다
  *
- * 출발점은 "시작점 바꾸기"로 미니맵에서 골라 바꿀 수 있다. 한 바퀴 돌며 찾기는 실험 기능으로 남겨 둔다.
+ * 출발점은 "시작점 바꾸기", 도착점은 "도착점 바꾸기"로 미니맵에서 고른다. 목표 시간은 기본이 거리로 자동 계산이고
+ * ±5초 버튼으로 바꾼다. 도착점까지 거리와 목표 시간은 바뀔 때마다 워치로 보낸다([IndoorSetup]).
+ * 한 바퀴 돌며 찾기는 실험 기능으로 남겨 둔다.
  */
+/** 미니맵에서 무엇을 고르는 중인지. */
+private enum class Pick { NONE, START, GOAL }
+
 @Composable
 fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
     val context = LocalContext.current
@@ -66,8 +77,17 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
     var state by remember { mutableStateOf(TrackerUpdate(tracking = false, pose = null, canAlign = false)) }
     var watches by remember { mutableStateOf(0) }
     var refineOn by remember { mutableStateOf(true) }
+    /** 출발점(지도 좌표 forward, lateral). */
     var start by remember { mutableStateOf(0.0 to 0.0) }
-    var picking by remember { mutableStateOf(false) }
+    /** 도착점의 forward(지도 좌표). 복도 방향 거리만 쓴다. 기본은 시연 도착선(55m). */
+    var goalF by remember { mutableStateOf(IndoorDemo.ROUTE_LENGTH_M) }
+    /** 직접 정한 목표 시간(초). null 이면 거리로 자동 계산. */
+    var customTargetSec by remember { mutableStateOf<Int?>(null) }
+    var picking by remember { mutableStateOf(Pick.NONE) }
+    var pickMessage by remember { mutableStateOf<String?>(null) }
+    var setupSentTo by remember { mutableStateOf<Int?>(null) }
+    /** 마지막으로 알던 위치. 뛰다가 카메라 추적이 잠깐 끊겨도 미니맵에 회색으로 남긴다. */
+    var lastPose by remember { mutableStateOf<IndoorPose?>(null) }
 
     val tracker = remember {
         var lastShownAt = 0L
@@ -78,6 +98,7 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
             if (now - lastShownAt >= SHOW_INTERVAL_MILLIS) {
                 lastShownAt = now
                 state = update
+                if (update.pose != null && update.step == LocateStep.LOCATED) lastPose = update.pose
                 watches = watchLink.poseWatchCount
             }
             val current = update.pose
@@ -87,6 +108,22 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
                 watchLink.sendIndoorPose(current.copy(forwardM = current.forwardM - update.startF))
             }
         }
+    }
+
+    // 출발점·도착점·목표 시간 → 워치로 보낼 설정. 출발점 기준 거리라서 출발한 뒤에는 실제 출발점을 쓴다.
+    val located = state.step == LocateStep.LOCATED
+    val startF = if (located) state.startF else start.first
+    val lengthM = goalF - startF
+    val setup = if (lengthM >= IndoorSetup.MIN_LENGTH_M) {
+        val target = (customTargetSec ?: IndoorDemo.targetSec(lengthM)).coerceIn(IndoorSetup.MIN_TARGET_SEC, IndoorSetup.MAX_TARGET_SEC)
+        IndoorSetup(lengthM, target)
+    } else {
+        null
+    }
+    // 설정이 바뀔 때마다 워치로 보낸다. 워치 앱이 꺼져 있어도 받아 둔다.
+    LaunchedEffect(setup?.encode()) {
+        setupSentTo = null
+        setup?.let { watchLink.sendIndoorSetup(it) { n -> setupSentTo = n } }
     }
 
     val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -110,17 +147,23 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
         }
     }
 
-    Column(modifier = modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("실내 시연 · 카메라로 위치 찾기", style = MaterialTheme.typography.titleLarge)
-        Text(
-            if (wallMap == null) {
-                "복도 지도를 읽지 못했습니다. 출발선에 서서 \"출발점에서 시작\"을 누르면 카메라 이동량만으로 따라갑니다."
-            } else {
-                "① 미니맵의 초록 점(출발점)에 서서 휴대폰을 가슴 높이로 세워 들고 복도 앞쪽을 비춥니다. ② \"출발점에서 시작\"을 누릅니다. " +
-                    "③ 걸으면 카메라 이동량으로 따라가면서 1초마다 스캔 지도와 비교해 바로잡습니다. 미니맵의 노란 점이 벽 위에 줄지어 있으면 잘 맞는 것입니다."
-            },
-            style = MaterialTheme.typography.bodyMedium,
-        )
+    // 글 줄 수를 고정한다. 글이 길어지면 가운데 카메라·미니맵 칸이 그만큼 줄어, 뛸 때 상태 글이 길어지며
+    // 미니맵이 안 보이게 되는 일이 있었다(세로로 쌓인 화면에서 남는 높이만 카메라 칸에 준다).
+    Column(modifier = modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("실내 시연 · 카메라로 위치 찾기", style = MaterialTheme.typography.titleLarge, maxLines = 1)
+        if (!located) {
+            Text(
+                if (wallMap == null) {
+                    "복도 지도를 읽지 못했습니다. 출발선에 서서 \"출발점에서 시작\"을 누르면 카메라 이동량만으로 따라갑니다."
+                } else {
+                    "미니맵 초록 점(출발점)에 서서 휴대폰을 세워 복도 앞쪽을 비추고 \"출발점에서 시작\". " +
+                        "빨간 선이 도착점입니다. 노란 점이 벽 위에 줄지어 있으면 지도와 잘 맞는 것입니다."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
 
         if (hasCamera) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
@@ -129,24 +172,44 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
                     factory = { viewContext -> GLSurfaceView(viewContext).also { tracker.attach(it) } },
                 )
                 if (wallMap != null) {
-                    val shownStart = if (state.step == LocateStep.LOCATED && !picking) state.startF to state.startL else start
+                    val shownStart = if (located && picking != Pick.START) state.startF to state.startL else start
+                    val choosing = picking != Pick.NONE
                     IndoorMiniMap(
                         map = wallMap,
-                        pose = if (picking) null else state.pose,
-                        seenPoints = if (picking) null else state.seenPoints,
-                        trail = if (picking) null else state.trail,
+                        pose = if (choosing) null else state.pose,
+                        lastPose = if (choosing || !located) null else lastPose,
+                        seenPoints = if (choosing) null else state.seenPoints,
+                        trail = if (choosing) null else state.trail,
                         startF = shownStart.first,
                         startL = shownStart.second,
-                        onPick = if (!picking) null else { f, l ->
-                            wallMap.nearestWalkable(f, l, 3.0)?.let {
-                                start = it
-                                picking = false
+                        routeLengthM = goalF - shownStart.first,
+                        pickLabel = when (picking) {
+                            Pick.START -> "출발점으로 쓸 곳을 누르세요"
+                            Pick.GOAL -> "도착점으로 쓸 곳을 누르세요"
+                            Pick.NONE -> null
+                        },
+                        onPick = if (!choosing) null else { f, l ->
+                            val spot = wallMap.nearestWalkable(f, l, 3.0)
+                            when {
+                                spot == null -> pickMessage = "복도 안을 눌러 주세요"
+                                picking == Pick.START -> {
+                                    start = spot
+                                    pickMessage = null
+                                    picking = Pick.NONE
+                                }
+                                spot.first - startF < IndoorSetup.MIN_LENGTH_M ->
+                                    pickMessage = "도착점은 출발점보다 ${IndoorSetup.MIN_LENGTH_M.toInt()}m 넘게 앞이어야 합니다"
+                                else -> {
+                                    goalF = spot.first
+                                    pickMessage = null
+                                    picking = Pick.NONE
+                                }
                             }
                         },
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(8.dp)
-                            .size(width = if (picking) 220.dp else 170.dp, height = if (picking) 330.dp else 250.dp),
+                            .size(width = if (choosing) 220.dp else 170.dp, height = if (choosing) 330.dp else 250.dp),
                     )
                 }
             }
@@ -154,9 +217,42 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
             Text("카메라 권한을 기다리는 중입니다.", modifier = Modifier.weight(1f))
         }
 
-        Text(statusText(error, hasCamera, state, watches, picking), style = MaterialTheme.typography.titleMedium)
-        Text(poseText(state), style = MaterialTheme.typography.bodyLarge)
-        matchText(state)?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        Text(
+            pickMessage ?: statusText(error, hasCamera, state, watches, picking != Pick.NONE),
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(poseText(state, goalF), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            matchText(state) ?: " ",
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+
+        // 시연 설정: 도착점(미니맵에서 고름)과 목표 시간. 출발한 뒤에는 한 줄 요약만.
+        Text(
+            setupText(setup, customTargetSec == null, setupSentTo),
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!located && wallMap != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                SmallButton(if (picking == Pick.GOAL) "고르기 취소" else "도착점 바꾸기") {
+                    picking = if (picking == Pick.GOAL) Pick.NONE else Pick.GOAL
+                    pickMessage = null
+                }
+                SmallButton("-5초", enabled = setup != null) {
+                    customTargetSec = (setup!!.targetSec - TARGET_STEP_SEC).coerceAtLeast(IndoorSetup.MIN_TARGET_SEC)
+                }
+                SmallButton("+5초", enabled = setup != null) {
+                    customTargetSec = (setup!!.targetSec + TARGET_STEP_SEC).coerceAtMost(IndoorSetup.MAX_TARGET_SEC)
+                }
+                SmallButton("자동", enabled = customTargetSec != null) { customTargetSec = null }
+            }
+        }
 
         when (state.step) {
             LocateStep.SCANNING -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -169,13 +265,19 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
             }
             else -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    enabled = state.tracking && state.canAlign && !picking,
-                    onClick = { tracker.startHere(start.first, start.second) },
+                    enabled = state.tracking && state.canAlign && picking == Pick.NONE && setup != null,
+                    onClick = {
+                        lastPose = null
+                        tracker.startHere(start.first, start.second)
+                    },
                 ) {
-                    Text(if (state.step == LocateStep.LOCATED) "출발점에서 다시 시작" else "출발점에서 시작")
+                    Text(if (located) "출발점에서 다시 시작" else "출발점에서 시작")
                 }
-                OutlinedButton(enabled = wallMap != null, onClick = { picking = !picking }) {
-                    Text(if (picking) "고르기 취소" else "시작점 바꾸기")
+                OutlinedButton(enabled = wallMap != null, onClick = {
+                    picking = if (picking == Pick.START) Pick.NONE else Pick.START
+                    pickMessage = null
+                }) {
+                    Text(if (picking == Pick.START) "고르기 취소" else "시작점 바꾸기")
                 }
             }
         }
@@ -197,10 +299,34 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
     }
 }
 
+@Composable
+private fun SmallButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+        modifier = Modifier.height(34.dp),
+    ) { Text(label, style = MaterialTheme.typography.labelMedium) }
+}
+
+private fun setupText(setup: IndoorSetup?, auto: Boolean, sentTo: Int?): String {
+    if (setup == null) return "도착점이 출발점보다 앞에 있어야 합니다 — \"도착점 바꾸기\"로 다시 고르세요"
+    val sent = when (sentTo) {
+        null -> "워치로 보내는 중"
+        0 -> "워치 연결 안 됨"
+        else -> "워치 ${sentTo}대에 보냄"
+    }
+    return String.format(
+        Locale.US, "도착점까지 %.1fm · 목표 %d초%s · %s",
+        setup.lengthM, setup.targetSec, if (auto) "(자동)" else "", sent,
+    )
+}
+
 private fun statusText(error: String?, hasCamera: Boolean, s: TrackerUpdate, watches: Int, picking: Boolean): String = when {
     error != null -> error
     !hasCamera -> "카메라 권한 필요"
     picking -> "미니맵에서 출발점으로 쓸 곳을 누르세요 (가까운 복도 안으로 맞춰집니다)"
+    !s.tracking && s.step == LocateStep.LOCATED -> "카메라 추적이 잠깐 끊김 — 휴대폰을 덜 흔들리게 들어 주세요 (미니맵 회색 = 마지막 위치)"
     !s.tracking -> "주변을 인식하는 중… 휴대폰을 천천히 좌우로 움직여 주세요"
     s.step == LocateStep.SCANNING && s.lastSearchFailed ->
         "지도와 잘 맞는 자리를 못 찾았습니다. 한 바퀴 더 돌거나, 출발점에서 시작하세요 (${s.scanDegrees}° / 360°)"
@@ -213,11 +339,11 @@ private fun statusText(error: String?, hasCamera: Boolean, s: TrackerUpdate, wat
     else -> "워치로 보내는 중 (연결된 워치 ${watches}대)"
 }
 
-private fun poseText(s: TrackerUpdate): String {
-    val p = s.pose ?: return "앞으로 — · 옆으로 — · 방향 —"
+private fun poseText(s: TrackerUpdate, goalF: Double): String {
+    val p = s.pose ?: return "앞으로 — · 남은 거리 — · 옆으로 —"
     return String.format(
-        Locale.US, "출발점에서 앞으로 %.1fm · 옆으로 %+.1fm · 방향 %+.0f°",
-        p.forwardM - s.startF, p.lateralM, p.headingDeg,
+        Locale.US, "앞으로 %.1fm · 남은 %.1fm · 옆으로 %+.1fm",
+        p.forwardM - s.startF, goalF - p.forwardM, p.lateralM,
     )
 }
 
@@ -231,8 +357,9 @@ private fun matchText(s: TrackerUpdate): String? {
     if (s.step == LocateStep.UNSURE && m != null) parts += String.format(Locale.US, "다른 후보 %.0f%%", m.runnerUpScore * 100)
     if (s.step == LocateStep.LOCATED) {
         val ago = if (s.lastMatchAt > 0) (System.currentTimeMillis() - s.lastMatchAt) / 1000 else null
-        parts += if (ago == null) "아직 바로잡기 전(카메라 이동량만)" else if (ago > 5) "${ago}초째 못 맞춤(카메라 이동량만)" else "${ago}초 전 바로잡음"
-        if (s.snaps > 0) parts += "벽 밖으로 나가 당겨 옴 ${s.snaps}번"
+        parts += if (ago == null) "바로잡기 전" else if (ago > 5) "${ago}초째 못 맞춤" else "${ago}초 전 바로잡음"
+        if (s.snaps > 0) parts += "당겨 옴 ${s.snaps}번"
+        if (s.jumps > 0) parts += "튐 막음 ${s.jumps}번"
     }
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
@@ -241,6 +368,9 @@ private fun matchText(s: TrackerUpdate): String? {
 private const val WALL_MAP = "w5_wallmap.bin"
 
 private const val SHOW_INTERVAL_MILLIS = 200L
+
+/** 목표 시간 버튼 한 번에 바뀌는 초. */
+private const val TARGET_STEP_SEC = 5
 
 /** 워치로 위치를 보내는 간격. 1초에 두 번. */
 private const val SEND_INTERVAL_MILLIS = 500L

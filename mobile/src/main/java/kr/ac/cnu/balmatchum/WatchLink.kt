@@ -4,6 +4,7 @@ import android.content.Context
 import com.google.android.gms.wearable.Wearable
 import kr.ac.cnu.balmatchum.core.Destination
 import kr.ac.cnu.balmatchum.core.IndoorPose
+import kr.ac.cnu.balmatchum.core.IndoorSetup
 
 /**
  * 휴대폰 → 워치 메시지 보내기. 받는 쪽은 wear 모듈의 `PhoneMessageService`.
@@ -61,6 +62,26 @@ class WatchLink(context: Context) {
         }
         val bytes = pose.encode().toByteArray(Charsets.UTF_8)
         poseNodeIds.forEach { id -> messages.sendMessage(id, IndoorPose.PATH, bytes) }
+    }
+
+    /**
+     * 실내 시연 설정(도착점까지 거리, 목표 시간)을 연결된 모든 워치로 보낸다. 받는 쪽은 wear 모듈의 `PhoneMessageService`.
+     * @param onResult 보낸 워치 수. 0이면 연결된 워치가 없거나 실패.
+     */
+    fun sendIndoorSetup(setup: IndoorSetup, onResult: (Int) -> Unit) {
+        val bytes = setup.encode().toByteArray(Charsets.UTF_8)
+        nodes.connectedNodes
+            .addOnSuccessListener { list ->
+                if (list.isEmpty()) return@addOnSuccessListener onResult(0)
+                var done = 0
+                var sent = 0
+                list.forEach { node ->
+                    messages.sendMessage(node.id, IndoorSetup.PATH, bytes)
+                        .addOnSuccessListener { sent++ }
+                        .addOnCompleteListener { if (++done == list.size) onResult(sent) }
+                }
+            }
+            .addOnFailureListener { onResult(0) }
     }
 
     companion object {

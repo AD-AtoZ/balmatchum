@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import kr.ac.cnu.balmatchum.data.DemoRoutes
+import kr.ac.cnu.balmatchum.data.IndoorSetupStore
 import kr.ac.cnu.balmatchum.data.PhoneDestinationStore
 import kr.ac.cnu.balmatchum.data.SpeedStore
 import kr.ac.cnu.balmatchum.guidance.GuidanceRequest
@@ -28,6 +29,7 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         PhoneDestinationStore.load(this)
+        IndoorSetupStore.load(this)
         val demo = DemoRoutes.load(this)
         val speedStore = SpeedStore(applicationContext)
         requestMissingPermissions()

@@ -16,6 +16,7 @@ import kr.ac.cnu.balmatchum.BuildConfig
 import kr.ac.cnu.balmatchum.core.Destination
 import kr.ac.cnu.balmatchum.core.IndoorDemo
 import kr.ac.cnu.balmatchum.core.PersonalSpeeds
+import kr.ac.cnu.balmatchum.data.IndoorSetupStore
 import kr.ac.cnu.balmatchum.data.PhoneDestinationStore
 import kr.ac.cnu.balmatchum.data.SpeedStore
 import kr.ac.cnu.balmatchum.guidance.GuidanceRequest
@@ -69,7 +70,16 @@ fun BalmatchumApp(
     var simulationIndex by remember { mutableStateOf(0) }
 
     val indoorDestination = remember { IndoorDemo.destination() }
-    val cameraDestination = remember { IndoorDemo.destination(name = IndoorDemo.CAMERA_NAME) }
+    // 카메라 시연은 휴대폰 실내 시연 화면에서 정한 도착점까지 거리·목표 시간을 쓴다. 받은 적이 없으면 기본 55m·자동.
+    val indoorSetup by IndoorSetupStore.latest.collectAsState()
+    val cameraDestination = remember(indoorSetup) {
+        val setup = indoorSetup
+        if (setup == null) {
+            IndoorDemo.destination(name = IndoorDemo.CAMERA_NAME)
+        } else {
+            IndoorDemo.destination(lengthM = setup.lengthM, name = IndoorDemo.cameraName(setup))
+        }
+    }
     val destinations = listOfNotNull(phoneDestination) + demoDestinations + indoorDestination + cameraDestination
 
     // 서비스가 안내를 시작하거나 끝내면 화면을 따라 바꾼다.
@@ -101,10 +111,11 @@ fun BalmatchumApp(
                         if (d === indoorDestination || d === cameraDestination) {
                             val indoor = IndoorDemo.settings
                             val byCamera = d === cameraDestination
+                            val targetSec = if (byCamera) indoorSetup?.targetSec ?: IndoorDemo.targetSec() else IndoorDemo.targetSec()
                             startGuidance(
                                 GuidanceRequest(
                                     destination = d,
-                                    deadlineMillis = System.currentTimeMillis() + IndoorDemo.targetSec() * 1_000L,
+                                    deadlineMillis = System.currentTimeMillis() + targetSec * 1_000L,
                                     speeds = indoor.speeds(speeds),
                                     indoor = if (byCamera) null else indoor,
                                     phoneTracking = byCamera,
