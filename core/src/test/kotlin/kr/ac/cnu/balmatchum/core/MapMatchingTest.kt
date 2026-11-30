@@ -111,8 +111,8 @@ class MapMatchingTest {
 
     @Test
     fun parsesTheBundledMap() {
-        assertEquals(680, map.forwardCells)
-        assertEquals(260, map.lateralCells)
+        assertEquals(1070, map.forwardCells) // 스캔 전체(-6~101m)
+        assertEquals(290, map.lateralCells)
         assertEquals(0.1, map.cellM, 1e-6)
         // 출발선 복도 한가운데는 비어 있고, 그 옆 1.5m 근처에는 벽이 있다.
         assertTrue(map.distanceToWallM(1.0, 0.0) >= 0.5)

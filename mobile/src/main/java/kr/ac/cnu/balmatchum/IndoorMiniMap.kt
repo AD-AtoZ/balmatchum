@@ -4,11 +4,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,7 +49,8 @@ import kotlin.math.sin
  * - 옅은 빨간 점: 카메라가 봤지만 벽과 맞지 않은 점(사람·잡음, 또는 위치가 틀어졌을 때 늘어난다)
  * - 하늘색 선: 지나온 길, 파란 점과 부채꼴: 지금 위치와 휴대폰이 보는 방향
  *
- * 오른쪽 위 글자를 누르면 "내 주변 확대"와 "경로 전체"를 오간다. [onPick]이 있으면(출발점·도착점 고르기) 지도를 누른 자리를 알려 준다.
+ * 오른쪽 위 글자를 누르면 "내 주변 확대"와 "경로 전체"를 오간다. [onPick]이 있으면(출발점·도착점 고르기) 지도 전체를 보여 주고
+ * (두 손가락으로 확대·이동) 누른 자리를 알려 준다.
  * 카메라 추적이 잠깐 끊기면([pose]가 null) 마지막 위치([lastPose])를 회색으로 그리고 그 자리를 가운데에 둔다.
  *
  * @param seenPoints 점마다 (forward, lateral, 가장 가까운 벽까지 거리 m) 3개씩
@@ -61,8 +64,12 @@ fun IndoorMiniMap(
     trail: FloatArray? = null,
     startF: Double = 0.0,
     startL: Double = 0.0,
-    /** 출발점에서 도착점까지 거리(m). 도착선(빨강)을 출발점 + 이 거리에 그린다. */
+    /** 출발점에서 도착점까지 거리(m). [routePath]가 없을 때 도착선(빨강)을 출발점 + 이 거리에 그린다. */
     routeLengthM: Double = IndoorDemo.ROUTE_LENGTH_M,
+    /** 출발점에서 도착점까지 걸어갈 길(forward, lateral 꼭짓점). 있으면 직선 대신 이 길을 그린다. */
+    routePath: List<Pair<Double, Double>>? = null,
+    /** 도착점. 빨간 점으로 그린다. */
+    goal: Pair<Double, Double>? = null,
     /** 지금 위치를 모를 때(카메라 추적이 잠깐 끊김) 회색으로 보여 줄 마지막 위치. */
     lastPose: IndoorPose? = null,
     /** 고르는 중일 때 위에 띄울 안내. */
@@ -71,13 +78,33 @@ fun IndoorMiniMap(
 ) {
     val image = remember(map) { wallImage(map) }
     var closeUp by remember { mutableStateOf(true) }
-    // 고를 때는 경로 전체를 보여 준다. 추적이 잠깐 끊기면 마지막 위치를 가운데에 둔다(빈 화면이 되지 않게).
+    // 고를 때는 지도 전체를 보여 주고, 두 손가락으로 확대·이동할 수 있다.
+    var pickZoom by remember { mutableStateOf(1f) }
+    var pickCenter by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    // 추적이 잠깐 끊기면 마지막 위치를 가운데에 둔다(빈 화면이 되지 않게).
     val focus = pose ?: lastPose
     val zoomed = closeUp && focus != null && onPick == null
     val currentPick by rememberUpdatedState(onPick)
     val length = routeLengthM.coerceAtLeast(1.0)
-    val view = View(zoomed, focus, startF, length)
+    val view = when {
+        onPick != null -> {
+            val c = pickCenter ?: ((map.forwardMin + map.forwardMax) / 2 to (map.lateralMin + map.lateralMax) / 2)
+            View(c.first, c.second, (map.forwardMax - map.forwardMin) / pickZoom, (map.lateralMax - map.lateralMin) / pickZoom)
+        }
+        zoomed -> View(focus!!.forwardM, focus.lateralM, CLOSE_SPAN_M, CLOSE_SPAN_M / 2)
+        routePath != null -> {
+            val fs = routePath.map { it.first }
+            val ls = routePath.map { it.second }
+            View((fs.min() + fs.max()) / 2, (ls.min() + ls.max()) / 2, fs.max() - fs.min() + 8.0, ls.max() - ls.min() + 4.0)
+        }
+        else -> View(startF + length / 2, 0.0, maxOf(length, CLOSE_SPAN_M) + 8.0, 6.0)
+    }
     val currentView by rememberUpdatedState(view)
+    val picking = onPick != null
+    LaunchedEffect(picking) {
+        pickZoom = 1f
+        pickCenter = null
+    }
 
     val matched = seenPoints?.let { pts -> (0 until pts.size / 3).count { pts[3 * it + 2] < MATCH_M } } ?: 0
     val total = (seenPoints?.size ?: 0) / 3
@@ -90,15 +117,25 @@ fun IndoorMiniMap(
                 detectTapGestures { tap ->
                     val pick = currentPick ?: return@detectTapGestures
                     val v = currentView
-                    val scale = size.height / v.spanM.toFloat()
+                    val scale = v.scale(size.width.toFloat(), size.height.toFloat())
                     val f = v.centerF - (tap.y - size.height / 2f) / scale
                     val l = v.centerL + (tap.x - size.width / 2f) / scale
                     pick(f, l)
                 }
+            }
+            .pointerInput(Unit) {
+                // 고르는 중: 두 손가락으로 확대·축소, 끌어서 이동
+                detectTransformGestures { _, pan, zoom, _ ->
+                    if (currentPick == null) return@detectTransformGestures
+                    val v = currentView
+                    val scale = v.scale(size.width.toFloat(), size.height.toFloat())
+                    pickZoom = (pickZoom * zoom).coerceIn(1f, 8f)
+                    pickCenter = (v.centerF + pan.y / scale) to (v.centerL - pan.x / scale)
+                }
             },
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
-            val scale = size.height / view.spanM.toFloat() // 1m 당 화면 픽셀
+            val scale = view.scale(size.width, size.height) // 1m 당 화면 픽셀
 
             fun toScreen(f: Double, l: Double) = Offset(
                 x = size.width / 2 + ((l - view.centerL) * scale).toFloat(),
@@ -119,11 +156,24 @@ fun IndoorMiniMap(
                 )
 
                 // 경로와 출발점·도착점
-                val endF = startF + length
-                drawLine(Color(0xFF9AA4B2), toScreen(startF, 0.0), toScreen(endF, 0.0), strokeWidth = 3f)
-                drawLine(Color(0xFF2E9E5B), toScreen(startF, -1.3), toScreen(startF, 1.3), strokeWidth = 5f)
-                drawLine(Color(0xFFD64545), toScreen(endF, -1.3), toScreen(endF, 1.3), strokeWidth = 5f)
-                drawCircle(Color(0xFF2E9E5B), radius = 6f, center = toScreen(startF, startL))
+                if (routePath != null && routePath.size >= 2) {
+                    val line = Path()
+                    routePath.forEachIndexed { i, (f, l) ->
+                        val p = toScreen(f, l)
+                        if (i == 0) line.moveTo(p.x, p.y) else line.lineTo(p.x, p.y)
+                    }
+                    drawPath(line, Color(0xFF7A8494), style = Stroke(width = 5f))
+                } else {
+                    val endF = startF + length
+                    drawLine(Color(0xFF9AA4B2), toScreen(startF, 0.0), toScreen(endF, 0.0), strokeWidth = 3f)
+                    drawLine(Color(0xFFD64545), toScreen(endF, -1.3), toScreen(endF, 1.3), strokeWidth = 5f)
+                }
+                drawLine(Color(0xFF2E9E5B), toScreen(startF, startL - 1.3), toScreen(startF, startL + 1.3), strokeWidth = 5f)
+                drawCircle(Color(0xFF2E9E5B), radius = 7f, center = toScreen(startF, startL))
+                goal?.let { (gf, gl) ->
+                    drawCircle(Color.White, radius = 11f, center = toScreen(gf, gl))
+                    drawCircle(Color(0xFFD64545), radius = 8f, center = toScreen(gf, gl))
+                }
 
                 // 지나온 길
                 trail?.let { t ->
@@ -186,10 +236,10 @@ fun IndoorMiniMap(
 }
 
 /** 미니맵이 보여 주는 범위: 가운데 자리(forward, lateral)와 화면 세로에 들어오는 거리(m). */
-private class View(zoomed: Boolean, pose: IndoorPose?, startF: Double, lengthM: Double) {
-    val spanM: Double = if (zoomed) CLOSE_SPAN_M else maxOf(lengthM, CLOSE_SPAN_M) + 8.0
-    val centerF: Double = if (zoomed && pose != null) pose.forwardM else startF + lengthM / 2
-    val centerL: Double = if (zoomed && pose != null) pose.lateralM else 0.0
+/** 미니맵이 보여 주는 범위: 가운데 자리와, 세로(forward)·가로(lateral)로 적어도 보여야 하는 거리(m). */
+private class View(val centerF: Double, val centerL: Double, val spanF: Double, val spanL: Double) {
+    /** 1m 당 화면 픽셀. 세로·가로 범위가 둘 다 들어오게 작은 쪽을 쓴다. */
+    fun scale(width: Float, height: Float): Float = minOf(height / spanF.toFloat(), width / spanL.toFloat())
 }
 
 /** 파란 점과, 보는 방향으로 벌어진 부채꼴. 방향 0도가 화면 위쪽(복도 앞쪽), 오른쪽으로 돌면 양수. */

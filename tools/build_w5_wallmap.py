@@ -21,6 +21,8 @@
 float32 forward 최솟값, float32 lateral 최솟값, 이어서 칸마다 1바이트(가장 가까운 벽까지 거리, 칸 단위, 최대 255),
 이어서 칸마다 1바이트(걸을 수 있으면 1). 칸 순서는 lateral 줄마다 forward 순서.
 """
+import json
+import os
 import struct
 import sys
 
@@ -33,11 +35,16 @@ START_Y = 99.0
 ROUTE_LENGTH_M = 55.0
 
 CELL_M = 0.10
-FORWARD_RANGE = (-6.0, 62.0)
-LATERAL_RANGE = (-13.0, 13.0)
+FORWARD_RANGE = (-6.0, 101.0)   # 스캔 전체(출발선 기준 -2~99m). 예전에는 62m까지만 넣었다
+LATERAL_RANGE = (-16.0, 13.0)
+# 사용자가 영역 그리기 도구로 그린 벽 선·걸을 수 있는 영역·빼는 영역(좌우 뒤집은 지도 좌표). 없으면 쓰지 않는다.
+REGIONS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "w5_regions.json")
 WALL_HEIGHT = (0.4, 2.0)      # 바닥에서 이 높이 사이의 점을 벽으로 본다(바닥·천장 제외)
 FLOOR_HEIGHT = (-0.15, 0.15)  # 바닥 점
-CEILING_MIN = 2.3             # 이보다 높은 점은 천장으로 본다(벽 높이 범위 위)
+CEILING_MIN = 2.3             # 이보다 높은 점(복도 바닥 기준)은 천장으로 본다(벽 높이 범위 위)
+FLOOR_BLOCK_CELLS = 5         # 바닥 높이를 0.5m 블록 단위로 잰다
+FLOOR_MIN_POINTS = 30         # 블록에 점이 이보다 적으면 바닥 높이를 재지 않는다
+FLOOR_STEP_M = 0.15           # 이웃 블록과 바닥 높이 차이가 이 안이면 이어진 바닥(경사로 포함)
 
 # 스캔에 벽이 찍히지 않은 곳을 닫는 가상 벽 (forward, lateral) → (forward, lateral), 좌우 뒤집은 좌표 기준.
 # 교차로 왼쪽(앞으로 43.7~48.0m): 양쪽 벽 끝(lateral 약 -1.45m)을 잇는다. 바깥에 천장·바닥 점이 거의 없다.
@@ -57,6 +64,48 @@ ROUTE_BACK_M = 1.6            # 출발선 뒤로 복도를 이어 두는 길이 
 ROUTE_CORE_M = 0.4            # 경로 중심선 좌우 이 폭은 벽으로 찍혀 있어도 항상 걸을 수 있다
 
 
+def local_floor(fi, li, zc, inside_grid, nf, nl):
+    """칸마다 그 자리 바닥 높이(복도 바닥 = 0 기준, m).
+
+    0.5m 블록마다 낮은 쪽 점(하위 2%)을 바닥 후보로 잡고, 경로 출발선 블록에서 시작해 이웃 블록으로 넓혀 간다.
+    이웃과 바닥 높이 차이가 FLOOR_STEP_M 이하일 때만 이어진 바닥으로 받아들인다. 경사로는 이어지고, 책상·선반 윗면이나
+    계단처럼 뚝 끊기는 높이는 이어지지 않는다(그런 곳과 닿지 않은 블록은 0으로 둔다 — 예전과 같다).
+    """
+    b = FLOOR_BLOCK_CELLS
+    nbf, nbl = (nf + b - 1) // b, (nl + b - 1) // b
+    m = inside_grid & (zc > -0.5) & (zc < 1.8)
+    bf, bl, z = fi[m] // b, li[m] // b, zc[m]
+    key = bl * nbf + bf
+    order = np.lexsort((z, key))
+    key, z = key[order], z[order]
+    starts = np.flatnonzero(np.r_[True, key[1:] != key[:-1]])
+    counts = np.diff(np.r_[starts, len(key)])
+    est = np.full(nbl * nbf, np.nan)
+    ok = counts >= FLOOR_MIN_POINTS
+    est[key[starts[ok]]] = z[starts[ok] + (counts[ok] * 0.02).astype(int)]
+    est = est.reshape(nbl, nbf)
+
+    floor = np.full((nbl, nbf), np.nan)
+    zero_l = int(round(-LATERAL_RANGE[0] / CELL_M)) // b
+    seeds = [(zero_l, (int(round((f - FORWARD_RANGE[0]) / CELL_M))) // b) for f in np.arange(0.0, ROUTE_LENGTH_M, 0.5)]
+    queue = []
+    for s in seeds:
+        if 0 <= s[1] < nbf and not np.isnan(est[s]) and abs(est[s]) <= FLOOR_STEP_M:
+            floor[s] = est[s]
+            queue.append(s)
+    while queue:
+        cl, cf = queue.pop()
+        for dl, df in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nl_, nf_ = cl + dl, cf + df
+            if 0 <= nl_ < nbl and 0 <= nf_ < nbf and np.isnan(floor[nl_, nf_]) and not np.isnan(est[nl_, nf_]) \
+                    and abs(est[nl_, nf_] - floor[cl, cf]) <= FLOOR_STEP_M:
+                floor[nl_, nf_] = est[nl_, nf_]
+                queue.append((nl_, nf_))
+    floor = np.nan_to_num(floor, nan=0.0)
+    cells = np.repeat(np.repeat(floor, b, 0), b, 1)[:nl, :nf]
+    return ndimage.uniform_filter(cells, size=b, mode="nearest")
+
+
 def route_core(nf, nl):
     """경로 중심선 좌우 ROUTE_CORE_M 띠. 출발선 문틀처럼 스캔이 경로를 가로막는 벽으로 찍힌 곳도 지나갈 수 있게 둔다."""
     band = np.zeros((nl, nf), bool)
@@ -68,18 +117,46 @@ def route_core(nf, nl):
     return band
 
 
-def virtual_walls(nf, nl, mirror):
+def load_regions():
+    if not os.path.exists(REGIONS_FILE):
+        return {"walls": [], "areas": [], "blocks": []}
+    with open(REGIONS_FILE, encoding="utf-8") as f:
+        r = json.load(f)
+    pts = lambda shape: [(p["f"], p["l"]) for p in shape]
+    return {k: [pts(s) for s in r.get(k, [])] for k in ("walls", "areas", "blocks")}
+
+
+def polygon_mask(poly, nf, nl):
+    """다각형(f, l 꼭짓점) 안에 칸 가운데가 들어가는 칸."""
+    from matplotlib.path import Path
+    ff = FORWARD_RANGE[0] + (np.arange(nf) + 0.5) * CELL_M
+    ll = LATERAL_RANGE[0] + (np.arange(nl) + 0.5) * CELL_M
+    gl, gf = np.meshgrid(ll, ff, indexing="ij")
+    inside = Path(np.array(poly)).contains_points(np.column_stack([gf.ravel(), gl.ravel()]))
+    return inside.reshape(nl, nf)
+
+
+def polyline_mask(segments, nf, nl, half=1):
+    """선분들((f0, l0), (f1, l1))을 칸으로 그린다. 두께 = 2*half+1 칸."""
     g = np.zeros((nl, nf), bool)
-    if not mirror:  # 가상 벽 좌표는 좌우 뒤집은 지도 기준
-        return g
-    for (f0, l0), (f1, l1) in VIRTUAL_WALLS:
+    for (f0, l0), (f1, l1) in segments:
         n = int(max(abs(f1 - f0), abs(l1 - l0)) / CELL_M * 2) + 1
         for t in np.linspace(0.0, 1.0, n):
             fi = int(np.floor((f0 + (f1 - f0) * t - FORWARD_RANGE[0]) / CELL_M))
             li = int(np.floor((l0 + (l1 - l0) * t - LATERAL_RANGE[0]) / CELL_M))
-            h = VIRTUAL_WALL_HALF_CELLS
-            g[max(li - h, 0):li + h + 1, max(fi - h, 0):fi + h + 1] = True
+            if 0 <= fi < nf and 0 <= li < nl:
+                g[max(li - half, 0):li + half + 1, max(fi - half, 0):fi + half + 1] = True
     return g
+
+
+def virtual_walls(nf, nl, mirror):
+    """가상 벽(VIRTUAL_WALLS) + 사용자가 그린 벽 선. 좌표는 좌우 뒤집은 지도 기준이라 mirror 일 때만 쓴다."""
+    if not mirror:
+        return np.zeros((nl, nf), bool)
+    segs = list(VIRTUAL_WALLS)
+    for line in load_regions()["walls"]:
+        segs += list(zip(line[:-1], line[1:]))
+    return polyline_mask(segs, nf, nl, VIRTUAL_WALL_HALF_CELLS)
 
 
 def corridor_band(wall, nf, nl):
@@ -138,8 +215,13 @@ def _build(src, mirror):
         np.add.at(g, (li[m], fi[m]), 1)
         return g
 
-    wall_raw = count((zc >= WALL_HEIGHT[0]) & (zc <= WALL_HEIGHT[1])) >= MIN_WALL_POINTS
-    floor_raw = count((zc >= FLOOR_HEIGHT[0]) & (zc <= FLOOR_HEIGHT[1])) > 0
+    # 높이는 그 자리 바닥에서 잰다. 복도 끝 왼쪽처럼 바닥이 서서히 높아지는 경사로를 "벽 높이 점"으로 잘못 보지 않게.
+    floor_h = local_floor(fi, li, zc, inside_grid, nf, nl)
+    zr = np.zeros_like(zc)
+    zr[inside_grid] = zc[inside_grid] - floor_h[li[inside_grid], fi[inside_grid]]
+    # 벽: 그 자리 바닥에서 0.4~2.0m, 그리고 천장(복도 기준 높이 CEILING_MIN 이상)은 빼고.
+    wall_raw = count((zr >= WALL_HEIGHT[0]) & (zr <= WALL_HEIGHT[1]) & (zc < CEILING_MIN)) >= MIN_WALL_POINTS
+    floor_raw = count((zr >= FLOOR_HEIGHT[0]) & (zr <= FLOOR_HEIGHT[1])) > 0
     ceiling_raw = count(zc >= CEILING_MIN) > 0
 
     wall_closed = ndimage.binary_closing(wall_raw, structure=disk(WALL_GAP_CELLS)) | wall_raw
@@ -152,6 +234,13 @@ def _build(src, mirror):
     inside = holes_filled | band
     walkable = inside & ~ndimage.binary_dilation(wall, structure=disk(WALL_MARGIN_CELLS))
     walkable |= route_core(nf, nl)
+    # 사용자가 그린 영역: "걸을 수 있는 영역"은 (사용자 벽·가상 벽 근처만 빼고) 걸을 수 있게, "빼는 영역"은 뺀다.
+    regions = load_regions() if mirror else {"areas": [], "blocks": []}
+    for poly in regions["areas"]:
+        inside |= polygon_mask(poly, nf, nl)
+        walkable |= polygon_mask(poly, nf, nl) & ~ndimage.binary_dilation(virtual, structure=disk(WALL_MARGIN_CELLS))
+    for poly in regions["blocks"]:
+        walkable &= ~polygon_mask(poly, nf, nl)
 
     # 시연 경로와 이어진 영역만 남긴다. 경로가 지나는 칸이 하나라도 있는 덩어리.
     labels, _ = ndimage.label(walkable)

@@ -32,6 +32,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kr.ac.cnu.balmatchum.core.WallMap
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import java.util.concurrent.atomic.AtomicReference
+import kr.ac.cnu.balmatchum.core.WalkPath
 import kr.ac.cnu.balmatchum.core.IndoorSetup
 import kr.ac.cnu.balmatchum.core.IndoorPose
 import kr.ac.cnu.balmatchum.core.IndoorDemo
@@ -54,7 +58,8 @@ object IndoorTracking {
  * 2. 그때부터 카메라 이동량으로 위치를 따라가며 1초마다 스캔 지도와 비교해 바로잡고, 워치로 위치를 보낸다
  * 3. 워치에서 "실내 시연 · 카메라"를 눌러 출발한다
  *
- * 출발점은 "시작점 바꾸기", 도착점은 "도착점 바꾸기"로 미니맵에서 고른다. 목표 시간은 기본이 거리로 자동 계산이고
+ * 출발점은 "시작점 바꾸기", 도착점은 "도착점 바꾸기"로 지도 전체에서 고른다(두 손가락으로 확대·이동). 도착점은 복도 끝에서
+ * 꺾은 곳처럼 걸을 수 있는 곳 어디든 되고, 지도에서 찾은 길을 따라 간 거리로 진행·남은 거리를 잰다([WalkPath]). 목표 시간은 기본이 거리로 자동 계산이고
  * ±5초 버튼으로 바꾼다. 도착점까지 거리와 목표 시간은 바뀔 때마다 워치로 보낸다([IndoorSetup]).
  * 한 바퀴 돌며 찾기는 실험 기능으로 남겨 둔다.
  */
@@ -79,8 +84,16 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
     var refineOn by remember { mutableStateOf(true) }
     /** 출발점(지도 좌표 forward, lateral). */
     var start by remember { mutableStateOf(0.0 to 0.0) }
-    /** 도착점의 forward(지도 좌표). 복도 방향 거리만 쓴다. 기본은 시연 도착선(55m). */
-    var goalF by remember { mutableStateOf(IndoorDemo.ROUTE_LENGTH_M) }
+    /** 도착점(지도 좌표). 기본은 시연 도착선(앞으로 55m, 중심선). 복도 끝에서 꺾은 곳 등 걸을 수 있는 곳 어디든 된다. */
+    var goal by remember { mutableStateOf(IndoorDemo.ROUTE_LENGTH_M to 0.0) }
+    /** 출발점 → 도착점 걸어갈 길. 지도에서 찾는다(걸을 수 있는 곳만 지나는 가장 짧은 길). */
+    var path by remember { mutableStateOf<WalkPath?>(null) }
+    var pathSearching by remember { mutableStateOf(false) }
+    /** 그리기 스레드(위치 전송)에서 읽는 길과 직전 진행 거리. */
+    val pathRef = remember { AtomicReference<WalkPath?>(null) }
+    val lastAlongRef = remember { AtomicReference<Double?>(null) }
+    /** 지금 위치를 길에 투영한 것(길 따라 간 거리, 길에서 떨어진 거리). */
+    var progress by remember { mutableStateOf<WalkPath.Projection?>(null) }
     /** 직접 정한 목표 시간(초). null 이면 거리로 자동 계산. */
     var customTargetSec by remember { mutableStateOf<Int?>(null) }
     var picking by remember { mutableStateOf(Pick.NONE) }
@@ -95,25 +108,49 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
         IndoorTracker(activity, wallMap) { update ->
             // 화면을 그리는 스레드에서 1초에 수십 번 불린다. 화면 갱신과 워치 전송은 간격을 두고 한다.
             val now = System.currentTimeMillis()
+            val current = update.pose
+            // 지금 위치를 길에 투영한다(길 따라 간 거리). 꺾인 길에서 옆 구간으로 건너뛰지 않게 직전 값을 힌트로 쓴다.
+            val walkPath = pathRef.get()
+            val proj = if (current != null && update.step == LocateStep.LOCATED && walkPath != null) {
+                walkPath.project(current.forwardM, current.lateralM, lastAlongRef.get()).also { lastAlongRef.set(it.along) }
+            } else {
+                null
+            }
             if (now - lastShownAt >= SHOW_INTERVAL_MILLIS) {
                 lastShownAt = now
                 state = update
-                if (update.pose != null && update.step == LocateStep.LOCATED) lastPose = update.pose
+                if (current != null && update.step == LocateStep.LOCATED) lastPose = current
+                progress = proj
                 watches = watchLink.poseWatchCount
             }
-            val current = update.pose
             if (current != null && update.step == LocateStep.LOCATED && now - lastSentAt >= SEND_INTERVAL_MILLIS) {
                 lastSentAt = now
-                // 워치는 출발점에서 앞으로 간 거리로 남은 거리를 계산한다.
-                watchLink.sendIndoorPose(current.copy(forwardM = current.forwardM - update.startF))
+                // 워치는 "길 따라 간 거리"로 남은 거리를 계산한다(워치 쪽 경로 = 길이가 같은 직선).
+                watchLink.sendIndoorPose(
+                    if (proj != null) {
+                        current.copy(forwardM = proj.along, lateralM = proj.offset)
+                    } else {
+                        current.copy(forwardM = current.forwardM - update.startF)
+                    },
+                )
             }
         }
     }
 
-    // 출발점·도착점·목표 시간 → 워치로 보낼 설정. 출발점 기준 거리라서 출발한 뒤에는 실제 출발점을 쓴다.
+    // 출발점·도착점·목표 시간 → 워치로 보낼 설정. 출발한 뒤에는 실제 출발점을 쓴다.
     val located = state.step == LocateStep.LOCATED
-    val startF = if (located) state.startF else start.first
-    val lengthM = goalF - startF
+    val pathStart = if (located) state.startF to state.startL else start
+    // 출발점이나 도착점이 바뀌면 길을 다시 찾는다(지도 전체를 훑어 0.1~0.5초 걸릴 수 있어 별도 스레드에서).
+    LaunchedEffect(pathStart, goal, wallMap) {
+        val map = wallMap ?: return@LaunchedEffect
+        pathSearching = true
+        val found = withContext(Dispatchers.Default) { WalkPath.find(map, pathStart, goal) }
+        path = found
+        pathRef.set(found)
+        lastAlongRef.set(null)
+        pathSearching = false
+    }
+    val lengthM = path?.length ?: if (wallMap == null) goal.first - pathStart.first else 0.0
     val setup = if (lengthM >= IndoorSetup.MIN_LENGTH_M) {
         val target = (customTargetSec ?: IndoorDemo.targetSec(lengthM)).coerceIn(IndoorSetup.MIN_TARGET_SEC, IndoorSetup.MAX_TARGET_SEC)
         IndoorSetup(lengthM, target)
@@ -172,7 +209,7 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
                     factory = { viewContext -> GLSurfaceView(viewContext).also { tracker.attach(it) } },
                 )
                 if (wallMap != null) {
-                    val shownStart = if (located && picking != Pick.START) state.startF to state.startL else start
+                    val shownStart = if (located && picking != Pick.START) pathStart else start
                     val choosing = picking != Pick.NONE
                     IndoorMiniMap(
                         map = wallMap,
@@ -182,7 +219,9 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
                         trail = if (choosing) null else state.trail,
                         startF = shownStart.first,
                         startL = shownStart.second,
-                        routeLengthM = goalF - shownStart.first,
+                        routeLengthM = goal.first - shownStart.first,
+                        routePath = if (choosing) null else path?.points,
+                        goal = goal,
                         pickLabel = when (picking) {
                             Pick.START -> "출발점으로 쓸 곳을 누르세요"
                             Pick.GOAL -> "도착점으로 쓸 곳을 누르세요"
@@ -197,19 +236,19 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
                                     pickMessage = null
                                     picking = Pick.NONE
                                 }
-                                spot.first - startF < IndoorSetup.MIN_LENGTH_M ->
-                                    pickMessage = "도착점은 출발점보다 ${IndoorSetup.MIN_LENGTH_M.toInt()}m 넘게 앞이어야 합니다"
                                 else -> {
-                                    goalF = spot.first
+                                    goal = spot
                                     pickMessage = null
                                     picking = Pick.NONE
                                 }
                             }
                         },
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(8.dp)
-                            .size(width = if (choosing) 220.dp else 170.dp, height = if (choosing) 330.dp else 250.dp),
+                        // 고를 때는 카메라 칸 전체를 지도로 덮어 지도 전체를 크게 본다.
+                        modifier = if (choosing) {
+                            Modifier.fillMaxSize().padding(4.dp)
+                        } else {
+                            Modifier.align(Alignment.BottomEnd).padding(8.dp).size(width = 170.dp, height = 250.dp)
+                        },
                     )
                 }
             }
@@ -223,7 +262,7 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(poseText(state, goalF), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(poseText(state, progress, path), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
             matchText(state, refineOn) ?: " ",
             style = MaterialTheme.typography.bodySmall,
@@ -233,7 +272,7 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
 
         // 시연 설정: 도착점(미니맵에서 고름)과 목표 시간. 출발한 뒤에는 한 줄 요약만.
         Text(
-            setupText(setup, customTargetSec == null, setupSentTo),
+            setupText(setup, customTargetSec == null, setupSentTo, pathSearching, wallMap != null && path == null),
             style = MaterialTheme.typography.bodyMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -268,6 +307,7 @@ fun IndoorTrackingScreen(modifier: Modifier = Modifier, onClose: () -> Unit) {
                     enabled = state.tracking && state.canAlign && picking == Pick.NONE && setup != null,
                     onClick = {
                         lastPose = null
+                        lastAlongRef.set(null)
                         tracker.startHere(start.first, start.second)
                     },
                 ) {
@@ -309,15 +349,17 @@ private fun SmallButton(label: String, enabled: Boolean = true, onClick: () -> U
     ) { Text(label, style = MaterialTheme.typography.labelMedium) }
 }
 
-private fun setupText(setup: IndoorSetup?, auto: Boolean, sentTo: Int?): String {
-    if (setup == null) return "도착점이 출발점보다 앞에 있어야 합니다 — \"도착점 바꾸기\"로 다시 고르세요"
+private fun setupText(setup: IndoorSetup?, auto: Boolean, sentTo: Int?, searching: Boolean, noPath: Boolean): String {
+    if (searching) return "출발점 → 도착점 길 찾는 중…"
+    if (noPath) return "출발점에서 도착점까지 걸어갈 길이 없습니다 — \"도착점 바꾸기\"로 다시 고르세요"
+    if (setup == null) return "도착점이 출발점에서 ${IndoorSetup.MIN_LENGTH_M.toInt()}m 넘게 떨어져야 합니다 — \"도착점 바꾸기\"로 다시 고르세요"
     val sent = when (sentTo) {
         null -> "워치로 보내는 중"
         0 -> "워치 연결 안 됨"
         else -> "워치 ${sentTo}대에 보냄"
     }
     return String.format(
-        Locale.US, "도착점까지 %.1fm · 목표 %d초%s · %s",
+        Locale.US, "도착점까지 길 따라 %.1fm · 목표 %d초%s · %s",
         setup.lengthM, setup.targetSec, if (auto) "(자동)" else "", sent,
     )
 }
@@ -339,11 +381,14 @@ private fun statusText(error: String?, hasCamera: Boolean, s: TrackerUpdate, wat
     else -> "워치로 보내는 중 (연결된 워치 ${watches}대)"
 }
 
-private fun poseText(s: TrackerUpdate, goalF: Double): String {
-    val p = s.pose ?: return "앞으로 — · 남은 거리 — · 옆으로 —"
+private fun poseText(s: TrackerUpdate, progress: WalkPath.Projection?, path: WalkPath?): String {
+    val p = s.pose ?: return "길 따라 — · 남은 — · 길에서 —"
+    if (progress == null || path == null) {
+        return String.format(Locale.US, "앞으로 %.1fm · 옆으로 %+.1fm", p.forwardM - s.startF, p.lateralM)
+    }
     return String.format(
-        Locale.US, "앞으로 %.1fm · 남은 %.1fm · 옆으로 %+.1fm",
-        p.forwardM - s.startF, goalF - p.forwardM, p.lateralM,
+        Locale.US, "길 따라 %.1fm · 남은 %.1fm · 길에서 %.1fm",
+        progress.along, path.length - progress.along, progress.offset,
     )
 }
 
